@@ -9,10 +9,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   windows:
     name: WebView2 build
@@ -25,13 +21,13 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
-      - name: Play a YouTube video
+      - name: Play a streamed video
         shell: pwsh
-        run: ./scripts/try-youtube.ps1 -Program target/release/rustysearch.exe -Output try
+        run: ./scripts/try-video.ps1 -Program target/release/rustysearch.exe -Output try
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: youtube-test
+          name: video-test
           path: try
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
@@ -43,6 +39,10 @@ jobs:
     name: Servo build
     runs-on: windows-2022
     timeout-minutes: 350
+    # Wait for the previous Servo build instead of cancelling it, because the next one reuses its work.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false
     env:
       # Servo's C++ parts need clang on Windows, and its link step needs lld.
       CC_x86_64_pc_windows_msvc: clang-cl.exe
