@@ -15,8 +15,7 @@ $env:RUST_LOG = 'info'
 # WebView2 reads this itself. The port lets the check below look inside the page.
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333 --autoplay-policy=no-user-gesture-required'
 
-$server = Start-Process python -PassThru -ArgumentList '-m', 'http.server', '9334', '--bind', '127.0.0.1', '--directory', "`"$PSScriptRoot`"" -RedirectStandardError "$Output\server.txt"
-$null = Invoke-WebRequest 'http://127.0.0.1:9334/' -MaximumRetryCount 10 -RetryIntervalSec 1
+$server = & "$PSScriptRoot/serve.ps1" -Log "$Output/server.txt"
 $browser = Start-Process $Program -PassThru -ArgumentList '--engine', 'webview2', $Video -RedirectStandardError "$Output\log.txt"
 try {
     node "$PSScriptRoot\check-video.mjs" 9333

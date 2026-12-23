@@ -1,0 +1,7 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Drawn page</title>
+<p>This page asks for /drawn once the browser has drawn it.</p>
+<script>
+requestAnimationFrame(() => requestAnimationFrame(() => fetch("/drawn")));
+</script>

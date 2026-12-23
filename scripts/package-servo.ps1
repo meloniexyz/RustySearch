@@ -71,10 +71,11 @@ $libraries = @(
 foreach ($name in $libraries) { Copy-Item "$GStreamer\bin\$name" $Output }
 
 # Servo loads exactly these plugins, and looks for them next to the program.
-$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
-$lists = Get-ChildItem "$cargo\registry\src\*\servo-0.9.0\gstreamer_plugin_lists\*" -Include common.rs.in, windows.rs.in
-if ($lists.Count -ne 2) { throw 'could not find the list of GStreamer plugins' }
-$plugins = $lists | Get-Content | Where-Object { $_ -match '^\s*"(\w+)"' } | ForEach-Object { $Matches[1] }
+$packages = (cargo metadata --locked --format-version 1 | ConvertFrom-Json).packages
+$servo = Split-Path ($packages | Where-Object { $_.name -eq 'servo' -and $_.version -eq '0.9.0' }).manifest_path
+$lists = 'common.rs.in', 'windows.rs.in' | ForEach-Object { "$servo\gstreamer_plugin_lists\$_" }
+$plugins = Get-Content $lists | Where-Object { $_ -match '^\s*"(\w+)"' } | ForEach-Object { $Matches[1] }
+if ($plugins.Count -lt 20) { throw "found only $($plugins.Count) GStreamer plugins in Servo's list" }
 foreach ($name in $plugins) { Copy-Item "$GStreamer\lib\gstreamer-1.0\$name.dll" $Output }
 
 # The Visual C++ runtime, for computers that do not have it.

@@ -75,6 +75,9 @@ jobs:
       - name: Collect the program and its libraries
         shell: pwsh
         run: ./scripts/package-servo.ps1 -Build C:\t\servo -GStreamer $env:GSTREAMER -Output servo
+      - name: Open a page in Servo
+        shell: pwsh
+        run: ./scripts/try-servo.ps1 -Program servo/rustysearch-servo.exe -Output try
       - uses: actions/upload-artifact@v4
         with:
           name: servo-program
