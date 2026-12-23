@@ -43,7 +43,7 @@ Save-Screen '1-installer'
 $window = Get-Process | Where-Object MainWindowTitle -eq 'RustySearch' | Select-Object -First 1
 $null = (New-Object -ComObject WScript.Shell).AppActivate($window.Id)
 [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-Start-Sleep 1
+Start-Sleep 4
 Save-Screen '2-installing'
 Wait-Until 'RustySearch opens after installing' 180 { Get-Window rustysearch }
 Assert-Exit 'the installer' $setup
