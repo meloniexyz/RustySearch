@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 
-use crate::store::Theme;
+use crate::store::{Accent, Theme};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -24,8 +24,16 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn of(theme: Theme) -> Self {
+    pub fn of(theme: Theme, accent: Accent) -> Self {
         let rgb = Color32::from_rgb;
+        let accent = match (accent, theme) {
+            (Accent::Blue, Theme::Dark) => rgb(53, 116, 252),
+            (Accent::Blue, Theme::Light) => rgb(0, 122, 255),
+            (Accent::Purple, _) => rgb(139, 92, 246),
+            (Accent::Pink, _) => rgb(219, 58, 134),
+            (Accent::Orange, _) => rgb(222, 95, 26),
+            (Accent::Green, _) => rgb(22, 145, 82),
+        };
         match theme {
             Theme::Dark => Self {
                 background: rgb(12, 12, 12),
@@ -35,7 +43,7 @@ impl Palette {
                 control: rgb(40, 40, 40),
                 text: rgb(225, 225, 225),
                 muted: rgb(150, 150, 150),
-                accent: rgb(53, 116, 252),
+                accent,
                 border: rgb(32, 32, 32),
             },
             Theme::Light => Self {
@@ -46,15 +54,15 @@ impl Palette {
                 control: rgb(206, 206, 206),
                 text: rgb(25, 25, 25),
                 muted: rgb(80, 80, 80),
-                accent: rgb(0, 122, 255),
+                accent,
                 border: rgb(208, 208, 208),
             },
         }
     }
 }
 
-pub fn apply(ctx: &egui::Context, theme: Theme) {
-    let palette = Palette::of(theme);
+pub fn apply(ctx: &egui::Context, theme: Theme, accent: Accent) {
+    let palette = Palette::of(theme, accent);
     let mut visuals = match theme {
         Theme::Dark => Visuals::dark(),
         Theme::Light => Visuals::light(),

@@ -17,6 +17,38 @@ pub enum Theme {
     Light,
 }
 
+/// The colour of highlights and buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    #[default]
+    Blue,
+    Purple,
+    Pink,
+    Orange,
+    Green,
+}
+
+impl Accent {
+    pub const ALL: [Self; 5] = [
+        Self::Blue,
+        Self::Purple,
+        Self::Pink,
+        Self::Orange,
+        Self::Green,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Purple => "Purple",
+            Self::Pink => "Pink",
+            Self::Orange => "Orange",
+            Self::Green => "Green",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchEngine {
@@ -54,12 +86,15 @@ impl SearchEngine {
 pub struct Settings {
     pub default_engine: EngineKind,
     pub theme: Theme,
+    pub accent: Accent,
     pub search: SearchEngine,
     pub block_ads: bool,
     /// Minutes before a background tab is put to sleep. Zero means never.
     pub sleep_after: u32,
     pub restore_tabs: bool,
     pub sidebar: bool,
+    /// Whether the setup has been finished or skipped.
+    pub welcomed: bool,
 }
 
 impl Default for Settings {
@@ -67,11 +102,13 @@ impl Default for Settings {
         Self {
             default_engine: EngineKind::default(),
             theme: Theme::default(),
+            accent: Accent::default(),
             search: SearchEngine::default(),
             block_ads: true,
             sleep_after: 15,
             restore_tabs: true,
             sidebar: true,
+            welcomed: false,
         }
     }
 }
@@ -80,6 +117,9 @@ impl Default for Settings {
 pub struct Bookmark {
     pub title: String,
     pub url: String,
+    /// Empty for a bookmark that is in no folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

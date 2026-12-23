@@ -18,7 +18,8 @@ use crate::store::{Bookmark, Settings, Store, Theme};
 use crate::tabs::Tabs;
 use crate::theme::{self, Palette};
 use crate::ui::{self, Action, Editing, View};
-use crate::{omnibox, platform};
+use crate::welcome::Welcome;
+use crate::{import, omnibox, platform};
 
 const SAVE_DELAY: Duration = Duration::from_secs(3);
 const COOKIE_EXPORT_LIMIT: Duration = Duration::from_secs(5);
@@ -230,7 +231,7 @@ impl Browser {
 
         let context = egui::Context::default();
         theme::load_fonts(&context, false);
-        theme::apply(&context, settings.theme);
+        theme::apply(&context, settings.theme, settings.accent);
         let egui_state = egui_winit::State::new(
             context,
             ViewportId::ROOT,
@@ -287,6 +288,10 @@ impl Browser {
             memory: None,
             memory_at: Instant::now(),
         };
+        // Opening a link or switching engine has a page to show, so the setup waits.
+        if !browser.settings.welcomed && !app.args.switched && app.args.url.is_none() {
+            browser.editing.welcome = Some(Welcome::new(import::find_installed()));
+        }
         // The first frame works out where the page goes, so it has to come before the page.
         browser.draw();
         browser.show_active_page();
@@ -392,7 +397,7 @@ impl Browser {
             notice: self.notice.as_deref(),
             memory: self.memory,
         };
-        let shows_page = view.shows_page();
+        let shows_page = view.shows_page() && self.editing.welcome.is_none();
         let mut actions = Vec::new();
         let mut page_rect = None;
         let output = context.run_ui(input, |ui| {
@@ -413,7 +418,7 @@ impl Browser {
             scale,
             &primitives,
             &output.textures_delta,
-            Palette::of(self.settings.theme).background,
+            Palette::of(self.settings.theme, self.settings.accent).background,
         );
 
         let delay = output
@@ -478,11 +483,85 @@ impl Browser {
             Action::Change(settings) => self.change_settings(settings),
             Action::SwitchEngine => self.leave(Some(self.kind.other())),
             Action::DismissNotice => self.notice = None,
+            Action::ShowWelcome => {
+                self.editing.welcome = Some(Welcome::new(import::find_installed()));
+                self.settings_open = false;
+                self.show_active_page();
+            }
+            Action::Import {
+                sources,
+                bookmarks,
+                preferences,
+            } => self.import(&sources, bookmarks, preferences),
+            Action::FinishWelcome => {
+                self.editing.welcome = None;
+                self.change_settings(Settings {
+                    welcomed: true,
+                    ..self.settings.clone()
+                });
+                if self.settings.default_engine != self.kind && self.other_installed {
+                    self.leave(Some(self.settings.default_engine));
+                } else {
+                    self.show_active_page();
+                    self.editing.focus_address();
+                }
+            }
         }
         self.window.request_redraw();
     }
 
+    fn import(&mut self, sources: &[usize], bookmarks: bool, preferences: bool) {
+        let Some(welcome) = &self.editing.welcome else {
+            return;
+        };
+        let mut settings = self.settings.clone();
+        let mut added = 0;
+        let mut failed = Vec::new();
+        for source in sources
+            .iter()
+            .filter_map(|index| welcome.sources.get(*index))
+        {
+            if bookmarks {
+                match source.bookmarks() {
+                    Ok(found) => added += import::merge(&mut self.bookmarks, found),
+                    Err(error) => {
+                        log::error!("could not read bookmarks from {}: {error}", source.name);
+                        failed.push(source.name.clone());
+                    }
+                }
+            }
+            if preferences {
+                source.apply_preferences(&mut settings);
+            }
+        }
+        let result = if !failed.is_empty() {
+            format!("Could not read the bookmarks of {}.", failed.join(", "))
+        } else if bookmarks {
+            let plural = if added == 1 { "" } else { "s" };
+            format!("Done. {added} new bookmark{plural} added.")
+        } else {
+            "Done. Your preferences are set.".to_owned()
+        };
+        if !self.east_asian_font
+            && self
+                .bookmarks
+                .iter()
+                .any(|b| theme::needs_east_asian_font(&b.title))
+        {
+            theme::load_fonts(self.egui_state.egui_ctx(), true);
+            self.east_asian_font = true;
+        }
+        self.store.save_bookmarks(&self.bookmarks);
+        self.change_settings(settings);
+        if let Some(welcome) = &mut self.editing.welcome {
+            welcome.result = Some(result);
+        }
+    }
+
     fn run_shortcut(&mut self, shortcut: Shortcut) {
+        if self.editing.welcome.is_some() {
+            return;
+        }
         let active = self.tabs.active().id;
         match shortcut {
             Shortcut::NewTab => self.act(Action::NewTab),
@@ -565,7 +644,8 @@ impl Browser {
 
     /// Wakes the active tab if needed, and shows it unless something else covers the page area.
     fn show_active_page(&mut self) {
-        let covered = self.settings_open || self.leaving.is_some();
+        let covered =
+            self.settings_open || self.leaving.is_some() || self.editing.welcome.is_some();
         let tab = self.tabs.active_mut();
         let page = (!covered && !tab.is_blank()).then_some(tab.id);
         if let Some(id) = page
@@ -593,14 +673,17 @@ impl Browser {
             self.bookmarks.push(Bookmark {
                 title: tab.label(),
                 url: tab.url.clone(),
+                folder: String::new(),
             });
         }
         self.store.save_bookmarks(&self.bookmarks);
     }
 
     fn change_settings(&mut self, settings: Settings) {
+        if (settings.theme, settings.accent) != (self.settings.theme, self.settings.accent) {
+            theme::apply(self.egui_state.egui_ctx(), settings.theme, settings.accent);
+        }
         if settings.theme != self.settings.theme {
-            theme::apply(self.egui_state.egui_ctx(), settings.theme);
             self.window.set_theme(Some(window_theme(settings.theme)));
             self.engine.set_dark(settings.theme == Theme::Dark);
         }

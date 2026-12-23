@@ -15,6 +15,7 @@ pub enum Icon {
     Sidebar,
     Moon,
     Sound,
+    Folder,
 }
 
 impl Icon {
@@ -80,6 +81,17 @@ impl Icon {
                 let mut points = arc(at(8.0, 8.0), 5.0, -60.0, -300.0);
                 points.extend(arc(at(10.8, 8.0), 4.45, 103.0, 257.0));
                 painter.add(Shape::closed_line(points, stroke));
+            }
+            Self::Folder => {
+                line(&[
+                    (2.0, 12.5),
+                    (2.0, 3.5),
+                    (6.0, 3.5),
+                    (7.5, 5.5),
+                    (14.0, 5.5),
+                    (14.0, 12.5),
+                    (2.0, 12.5),
+                ]);
             }
             Self::Sound => {
                 line(&[
