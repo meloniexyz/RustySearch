@@ -1,0 +1,835 @@
+//! The WebView2 engine: one WebView2 controller per open tab, as child windows of ours.
+//!
+//! WebView2 answers through callbacks on this same thread. They all go through [`Inner`], which
+//! queues [`Event`]s. No `RefCell` stays borrowed while calling into WebView2, because some calls
+//! run callbacks before they return.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use rustysearch_core::{
+    Cookie, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, TabId, Waker, blocklist,
+};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_OEM_COMMA,
+    VK_RIGHT, VK_SHIFT, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
+
+/// Not a real tab. Used when cookies are needed but no page is open.
+const COOKIE_PAGE: TabId = 0;
+
+/// What a page does as soon as it exists.
+enum Start {
+    Url(String),
+    Popup(Popup),
+    Nothing,
+}
+
+struct Popup {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+enum Page {
+    /// Waiting for WebView2.
+    Starting(Start),
+    Open(OpenPage),
+}
+
+#[derive(Clone)]
+struct OpenPage {
+    controller: ICoreWebView2Controller,
+    webview: ICoreWebView2,
+}
+
+struct Inner {
+    window: HWND,
+    waker: Waker,
+    data: PathBuf,
+    environment: RefCell<Option<ICoreWebView2Environment>>,
+    environment_requested: Cell<bool>,
+    pages: RefCell<HashMap<TabId, Page>>,
+    popups: RefCell<HashMap<u64, Popup>>,
+    next_popup: Cell<u64>,
+    events: RefCell<Vec<Event>>,
+    imported: RefCell<Vec<Cookie>>,
+    shown: Cell<Option<TabId>>,
+    rect: Cell<PageRect>,
+    dark: Cell<bool>,
+    block_ads: Cell<bool>,
+    exporting: Cell<bool>,
+}
+
+pub struct WebView2(Rc<Inner>);
+
+impl WebView2 {
+    pub fn new(window: &Window, waker: Waker, data: PathBuf) -> std::result::Result<Self, String> {
+        let handle = window.window_handle().map_err(|error| error.to_string())?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return Err("not a Windows window".into());
+        };
+        let inner = Rc::new(Inner {
+            window: HWND(handle.hwnd.get() as *mut _),
+            waker,
+            data,
+            environment: RefCell::default(),
+            environment_requested: Cell::new(false),
+            pages: RefCell::default(),
+            popups: RefCell::default(),
+            next_popup: Cell::new(1),
+            events: RefCell::default(),
+            imported: RefCell::default(),
+            shown: Cell::new(None),
+            rect: Cell::default(),
+            dark: Cell::new(true),
+            block_ads: Cell::new(true),
+            exporting: Cell::new(false),
+        });
+        Ok(Self(inner))
+    }
+
+    fn page(&self, tab: TabId) -> Option<OpenPage> {
+        self.0.page(tab)
+    }
+
+    fn with_page(&self, tab: TabId, what: &str, action: impl FnOnce(&OpenPage) -> Result<()>) {
+        if let Some(page) = self.page(tab) {
+            report(what, action(&page));
+        }
+    }
+}
+
+impl Drop for WebView2 {
+    fn drop(&mut self) {
+        self.0.close_all();
+    }
+}
+
+impl Engine for WebView2 {
+    fn kind(&self) -> EngineKind {
+        EngineKind::WebView2
+    }
+
+    fn open(&mut self, tab: TabId, url: &str) {
+        self.0.start(tab, Start::Url(url.to_owned()));
+    }
+
+    fn open_popup(&mut self, tab: TabId, token: u64) {
+        let popup = self.0.popups.borrow_mut().remove(&token);
+        if let Some(popup) = popup {
+            self.0.start(tab, Start::Popup(popup));
+        }
+    }
+
+    fn close(&mut self, tab: TabId) {
+        self.0.close(tab);
+    }
+
+    fn navigate(&mut self, tab: TabId, url: &str) {
+        if let Some(Page::Starting(start)) = self.0.pages.borrow_mut().get_mut(&tab) {
+            *start = Start::Url(url.to_owned());
+            return;
+        }
+        self.with_page(tab, "open the address", |page| unsafe {
+            page.webview.Navigate(&HSTRING::from(url))
+        });
+    }
+
+    fn back(&mut self, tab: TabId) {
+        self.with_page(tab, "go back", |page| unsafe { page.webview.GoBack() });
+    }
+
+    fn forward(&mut self, tab: TabId) {
+        self.with_page(tab, "go forward", |page| unsafe {
+            page.webview.GoForward()
+        });
+    }
+
+    fn reload(&mut self, tab: TabId) {
+        self.with_page(tab, "reload", |page| unsafe { page.webview.Reload() });
+    }
+
+    fn stop(&mut self, tab: TabId) {
+        self.with_page(tab, "stop", |page| unsafe { page.webview.Stop() });
+    }
+
+    fn show(&mut self, tab: Option<TabId>) {
+        let before = self.0.shown.replace(tab);
+        // The new page appears before the old one goes, so that nothing flashes in between.
+        for tab in [tab, before].into_iter().flatten() {
+            if let Some(page) = self.page(tab) {
+                self.0.apply_visibility(tab, &page);
+            }
+        }
+    }
+
+    fn set_page_rect(&mut self, rect: PageRect) {
+        self.0.rect.set(rect);
+        if let Some(tab) = self.0.shown.get() {
+            self.with_page(tab, "resize the page", |page| unsafe {
+                page.controller.SetBounds(to_rect(rect))
+            });
+        }
+    }
+
+    fn focus_page(&mut self) {
+        if let Some(tab) = self.0.shown.get() {
+            self.with_page(tab, "focus the page", |page| unsafe {
+                page.controller
+                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+            });
+        }
+    }
+
+    fn focus_ui(&mut self) {
+        unsafe {
+            // Never pull focus away from another program.
+            if GetAncestor(GetForegroundWindow(), GA_ROOT) == self.0.window {
+                let _ = SetFocus(Some(self.0.window));
+            }
+        }
+    }
+
+    fn exit_fullscreen(&mut self) {
+        if let Some(tab) = self.0.shown.get() {
+            self.with_page(tab, "leave full screen", |page| unsafe {
+                page.webview
+                    .ExecuteScript(w!("document.exitFullscreen()"), None)
+            });
+        }
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        self.0.dark.set(dark);
+        // The setting belongs to the profile, so one page is enough to change it for all.
+        if let Some(page) = self.0.any_page() {
+            report("change the theme", self.0.apply_theme(&page));
+        }
+    }
+
+    fn set_block_ads(&mut self, block: bool) {
+        self.0.block_ads.set(block);
+    }
+
+    fn poll(&mut self) -> Vec<Event> {
+        self.0.events.take()
+    }
+
+    fn import_cookies(&mut self, cookies: Vec<Cookie>) {
+        self.0.imported.replace(cookies);
+    }
+
+    fn export_cookies(&mut self) {
+        self.0.exporting.set(true);
+        match self.0.any_page() {
+            Some(page) => self.0.export_from(&page),
+            None => self.0.start(COOKIE_PAGE, Start::Nothing),
+        }
+    }
+
+    fn window_event(&mut self, event: &winit::event::WindowEvent, _over_page: bool) -> bool {
+        // Menus and tooltips inside the page need to know that the window moved.
+        if let winit::event::WindowEvent::Moved(_) = event
+            && let Some(tab) = self.0.shown.get()
+        {
+            self.with_page(tab, "move the page", |page| unsafe {
+                page.controller.NotifyParentWindowPositionChanged()
+            });
+        }
+        false
+    }
+}
+
+impl Inner {
+    fn send(&self, event: Event) {
+        self.events.borrow_mut().push(event);
+        self.waker.wake();
+    }
+
+    fn page(&self, tab: TabId) -> Option<OpenPage> {
+        match self.pages.borrow().get(&tab) {
+            Some(Page::Open(page)) => Some(page.clone()),
+            _ => None,
+        }
+    }
+
+    fn any_page(&self) -> Option<OpenPage> {
+        self.pages.borrow().values().find_map(|page| match page {
+            Page::Open(page) => Some(page.clone()),
+            Page::Starting(_) => None,
+        })
+    }
+
+    fn fail(&self, error: &windows::core::Error) {
+        self.send(Event::Failed(format!(
+            "WebView2 could not start ({error}). It normally comes with Windows. You can install it \
+             again from https://developer.microsoft.com/microsoft-edge/webview2/"
+        )));
+    }
+
+    fn start(self: &Rc<Self>, tab: TabId, start: Start) {
+        self.pages.borrow_mut().insert(tab, Page::Starting(start));
+        let environment = self.environment.borrow().clone();
+        match environment {
+            Some(environment) => self.create_page(&environment, tab),
+            None => self.request_environment(),
+        }
+    }
+
+    /// Starts WebView2 itself. Every page that is waiting gets created once it runs.
+    fn request_environment(self: &Rc<Self>) {
+        if self.environment_requested.replace(true) {
+            return;
+        }
+        let inner = self.clone();
+        let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+            move |result, environment| {
+                inner.environment_requested.set(false);
+                match (result, environment) {
+                    (Ok(()), Some(environment)) => {
+                        inner.environment.replace(Some(environment.clone()));
+                        let waiting: Vec<_> = inner.pages.borrow().keys().copied().collect();
+                        for tab in waiting {
+                            inner.create_page(&environment, tab);
+                        }
+                    }
+                    (Err(error), _) => inner.fail(&error),
+                    (Ok(()), None) => inner.fail(&windows::core::Error::empty()),
+                }
+                Ok(())
+            },
+        ));
+        let result = unsafe {
+            CreateCoreWebView2EnvironmentWithOptions(
+                PCWSTR::null(),
+                &HSTRING::from(self.data.as_path()),
+                None,
+                &handler,
+            )
+        };
+        if let Err(error) = result {
+            self.environment_requested.set(false);
+            self.fail(&error);
+        }
+    }
+
+    fn create_page(self: &Rc<Self>, environment: &ICoreWebView2Environment, tab: TabId) {
+        let inner = self.clone();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                match (result, controller) {
+                    (Ok(()), Some(controller)) => {
+                        if let Err(error) = inner.page_ready(tab, controller) {
+                            inner.fail(&error);
+                        }
+                    }
+                    (Err(error), _) => inner.fail(&error),
+                    (Ok(()), None) => inner.fail(&windows::core::Error::empty()),
+                }
+                Ok(())
+            },
+        ));
+        if let Err(error) =
+            unsafe { environment.CreateCoreWebView2Controller(self.window, &handler) }
+        {
+            self.fail(&error);
+        }
+    }
+
+    fn page_ready(self: &Rc<Self>, tab: TabId, controller: ICoreWebView2Controller) -> Result<()> {
+        let page = OpenPage {
+            webview: unsafe { controller.CoreWebView2()? },
+            controller,
+        };
+        let previous = {
+            let mut pages = self.pages.borrow_mut();
+            match pages.get(&tab) {
+                Some(Page::Starting(_)) => pages.insert(tab, Page::Open(page.clone())),
+                _ => None,
+            }
+        };
+        let Some(Page::Starting(start)) = previous else {
+            // The tab was closed in the meantime.
+            return unsafe { page.controller.Close() };
+        };
+
+        report("set the theme", self.apply_theme(&page));
+        self.listen(tab, &page)?;
+        self.apply_visibility(tab, &page);
+        // Sign-ins have to be in place before the first page loads.
+        for cookie in self.imported.take() {
+            report("carry a cookie over", add_cookie(&page.webview, &cookie));
+        }
+
+        match start {
+            Start::Url(url) => {
+                if let Err(error) = unsafe { page.webview.Navigate(&HSTRING::from(url.as_str())) } {
+                    log::error!("could not open the address: {error}");
+                }
+            }
+            Start::Popup(popup) => unsafe {
+                popup.args.SetNewWindow(&page.webview)?;
+                popup.args.SetHandled(true)?;
+                popup.deferral.Complete()?;
+            },
+            Start::Nothing => {}
+        }
+        if self.exporting.get() {
+            self.export_from(&page);
+        } else if self.shown.get() == Some(tab) {
+            unsafe {
+                page.controller
+                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?
+            };
+        }
+        Ok(())
+    }
+
+    fn apply_visibility(&self, tab: TabId, page: &OpenPage) {
+        let visible = self.shown.get() == Some(tab);
+        let result = (|| unsafe {
+            if visible {
+                page.controller.SetBounds(to_rect(self.rect.get()))?;
+            }
+            page.controller.SetIsVisible(visible)?;
+            // Older WebView2 versions do not have this.
+            if let Ok(webview) = page.webview.cast::<ICoreWebView2_19>() {
+                webview.SetMemoryUsageTargetLevel(if visible {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                })?;
+            }
+            Ok(())
+        })();
+        report("show or hide the page", result);
+    }
+
+    fn apply_theme(&self, page: &OpenPage) -> Result<()> {
+        let scheme = if self.dark.get() {
+            COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+        } else {
+            COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
+        };
+        unsafe {
+            page.webview
+                .cast::<ICoreWebView2_13>()?
+                .Profile()?
+                .SetPreferredColorScheme(scheme)
+        }
+    }
+
+    fn close(&self, tab: TabId) {
+        let page = self.pages.borrow_mut().remove(&tab);
+        match page {
+            Some(Page::Open(page)) => report("close the page", unsafe { page.controller.Close() }),
+            Some(Page::Starting(Start::Popup(popup))) => {
+                report("cancel the popup", unsafe { popup.deferral.Complete() });
+            }
+            _ => {}
+        }
+    }
+
+    fn close_all(&self) {
+        let tabs: Vec<_> = self.pages.borrow().keys().copied().collect();
+        for tab in tabs {
+            self.close(tab);
+        }
+        self.environment.replace(None);
+    }
+
+    fn export_from(self: &Rc<Self>, page: &OpenPage) {
+        let inner = self.clone();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+            let cookies = result
+                .and_then(|()| list.map_or(Ok(Vec::new()), |list| read_cookies(&list)))
+                .unwrap_or_else(|error| {
+                    log::error!("could not read cookies: {error}");
+                    Vec::new()
+                });
+            if inner.exporting.replace(false) {
+                inner.send(Event::CookiesExported(cookies));
+            }
+            Ok(())
+        }));
+        let result = cookie_manager(&page.webview)
+            .and_then(|manager| unsafe { manager.GetCookies(PCWSTR::null(), &handler) });
+        if let Err(error) = result {
+            log::error!("could not ask for cookies: {error}");
+            self.exporting.set(false);
+            self.send(Event::CookiesExported(Vec::new()));
+        }
+    }
+
+    /// Subscribes to everything the page can tell us.
+    fn listen(self: &Rc<Self>, tab: TabId, page: &OpenPage) -> Result<()> {
+        let webview = &page.webview;
+        let mut token = 0;
+        unsafe {
+            let inner = self.clone();
+            webview.add_DocumentTitleChanged(
+                &DocumentTitleChangedEventHandler::create(Box::new(move |webview, _| {
+                    if let Some(webview) = webview {
+                        let title = text(|value| webview.DocumentTitle(value))?;
+                        inner.send(Event::Title(tab, title));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let inner = self.clone();
+            webview.add_SourceChanged(
+                &SourceChangedEventHandler::create(Box::new(move |webview, _| {
+                    if let Some(webview) = webview {
+                        let url = text(|value| webview.Source(value))?;
+                        inner.send(Event::Url(tab, url));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let inner = self.clone();
+            webview.add_HistoryChanged(
+                &HistoryChangedEventHandler::create(Box::new(move |webview, _| {
+                    if let Some(webview) = webview {
+                        inner.send(Event::History {
+                            tab,
+                            back: flag(|value| webview.CanGoBack(value))?,
+                            forward: flag(|value| webview.CanGoForward(value))?,
+                        });
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let inner = self.clone();
+            webview.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                    inner.send(Event::Loading(tab, true));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            let inner = self.clone();
+            webview.add_NavigationCompleted(
+                &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                    inner.send(Event::Loading(tab, false));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let inner = self.clone();
+            webview.add_ContainsFullScreenElementChanged(
+                &ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                    move |webview, _| {
+                        if let Some(webview) = webview {
+                            let fullscreen =
+                                flag(|value| webview.ContainsFullScreenElement(value))?;
+                            inner.send(Event::Fullscreen(tab, fullscreen));
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut token,
+            )?;
+
+            let inner = self.clone();
+            webview.add_WindowCloseRequested(
+                &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                    inner.send(Event::CloseTab(tab));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let inner = self.clone();
+            webview.add_NewWindowRequested(
+                &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                    args.map_or(Ok(()), |args| inner.new_window(args))
+                })),
+                &mut token,
+            )?;
+
+            let inner = self.clone();
+            webview.add_ProcessFailed(
+                &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    if let Some(args) = args {
+                        args.ProcessFailedKind(&mut kind)?;
+                    }
+                    inner.process_failed(tab, kind);
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            if let Ok(webview) = webview.cast::<ICoreWebView2_8>() {
+                let inner = self.clone();
+                webview.add_IsDocumentPlayingAudioChanged(
+                    &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                        move |webview, _| {
+                            if let Some(webview) = webview {
+                                let webview = webview.cast::<ICoreWebView2_8>()?;
+                                let audio = flag(|value| webview.IsDocumentPlayingAudio(value))?;
+                                inner.send(Event::Audio(tab, audio));
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
+            }
+
+            let inner = self.clone();
+            page.controller.add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args
+                        && let Some(shortcut) = shortcut(&args)?
+                    {
+                        args.SetHandled(true)?;
+                        inner.send(Event::Shortcut(shortcut));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let inner = self.clone();
+            page.controller.add_GotFocus(
+                &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    inner.send(Event::PageFocused);
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            // Only requests to listed hosts reach the handler. All others go straight through.
+            for domain in blocklist::DOMAINS {
+                for pattern in [format!("*://{domain}/*"), format!("*://*.{domain}/*")] {
+                    webview.AddWebResourceRequestedFilter(
+                        &HSTRING::from(pattern),
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    )?;
+                }
+            }
+            let inner = self.clone();
+            webview.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |webview, args| {
+                    match (webview, args) {
+                        (Some(webview), Some(args)) => inner.filter_request(&webview, &args),
+                        _ => Ok(()),
+                    }
+                })),
+                &mut token,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn new_window(&self, args: ICoreWebView2NewWindowRequestedEventArgs) -> Result<()> {
+        unsafe {
+            // Pages may only open tabs in answer to a click.
+            if !flag(|value| args.IsUserInitiated(value))? {
+                return args.SetHandled(true);
+            }
+            let deferral = args.GetDeferral()?;
+            let token = self.next_popup.get();
+            self.next_popup.set(token + 1);
+            self.popups
+                .borrow_mut()
+                .insert(token, Popup { args, deferral });
+            self.send(Event::Popup { token });
+        }
+        Ok(())
+    }
+
+    fn process_failed(&self, tab: TabId, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
+        log::error!("a WebView2 process failed: {kind:?}");
+        match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                // Every page is gone. Forget them all, and start WebView2 again on demand.
+                let tabs: Vec<_> = self
+                    .pages
+                    .borrow_mut()
+                    .drain()
+                    .map(|(tab, _)| tab)
+                    .collect();
+                self.environment.replace(None);
+                for tab in tabs {
+                    self.send(Event::Crashed(tab));
+                }
+            }
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                self.close(tab);
+                self.send(Event::Crashed(tab));
+            }
+            // WebView2 restarts its other processes by itself.
+            _ => {}
+        }
+    }
+
+    fn filter_request(
+        &self,
+        webview: &ICoreWebView2,
+        args: &ICoreWebView2WebResourceRequestedEventArgs,
+    ) -> Result<()> {
+        if !self.block_ads.get() {
+            return Ok(());
+        }
+        unsafe {
+            let request = text(|value| args.Request()?.Uri(value))?;
+            let page = text(|value| webview.Source(value))?;
+            if !blocklist::blocks(&page, &request) {
+                return Ok(());
+            }
+            let environment = self.environment.borrow().clone();
+            if let Some(environment) = environment {
+                let response =
+                    environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?;
+                args.SetResponse(&response)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option<Shortcut>> {
+    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+    let mut key = 0;
+    unsafe {
+        args.KeyEventKind(&mut kind)?;
+        args.VirtualKey(&mut key)?;
+    }
+    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+        && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+    {
+        return Ok(None);
+    }
+    let name = match VIRTUAL_KEY(key as u16) {
+        VK_TAB => "Tab".to_owned(),
+        VK_F5 => "F5".to_owned(),
+        VK_F11 => "F11".to_owned(),
+        VK_LEFT => "Left".to_owned(),
+        VK_RIGHT => "Right".to_owned(),
+        VK_OEM_COMMA => ",".to_owned(),
+        // Letters and digits have the same codes as in ASCII.
+        VIRTUAL_KEY(code @ (0x30..=0x39 | 0x41..=0x5a)) => char::from(code as u8).to_string(),
+        _ => return Ok(None),
+    };
+    let held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
+    Ok(Shortcut::from_key(
+        &name,
+        held(VK_CONTROL),
+        held(VK_SHIFT),
+        held(VK_MENU),
+    ))
+}
+
+fn cookie_manager(webview: &ICoreWebView2) -> Result<ICoreWebView2CookieManager> {
+    unsafe { webview.cast::<ICoreWebView2_2>()?.CookieManager() }
+}
+
+fn add_cookie(webview: &ICoreWebView2, cookie: &Cookie) -> Result<()> {
+    unsafe {
+        let manager = cookie_manager(webview)?;
+        let entry = manager.CreateCookie(
+            &HSTRING::from(&cookie.name),
+            &HSTRING::from(&cookie.value),
+            &HSTRING::from(&cookie.domain),
+            &HSTRING::from(&cookie.path),
+        )?;
+        entry.SetIsSecure(cookie.secure)?;
+        entry.SetIsHttpOnly(cookie.http_only)?;
+        if let Some(same_site) = cookie.same_site {
+            entry.SetSameSite(match same_site {
+                SameSite::None => COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE,
+                SameSite::Lax => COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX,
+                SameSite::Strict => COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT,
+            })?;
+        }
+        if let Some(expires) = cookie.expires {
+            entry.SetExpires(expires)?;
+        }
+        manager.AddOrUpdateCookie(&entry)
+    }
+}
+
+fn read_cookies(list: &ICoreWebView2CookieList) -> Result<Vec<Cookie>> {
+    let mut cookies = Vec::new();
+    unsafe {
+        let mut count = 0;
+        list.Count(&mut count)?;
+        for index in 0..count {
+            let entry = list.GetValueAtIndex(index)?;
+            let mut same_site = COREWEBVIEW2_COOKIE_SAME_SITE_KIND::default();
+            entry.SameSite(&mut same_site)?;
+            let mut expires = 0.0;
+            entry.Expires(&mut expires)?;
+            let session = flag(|value| entry.IsSession(value))?;
+            cookies.push(Cookie {
+                name: text(|value| entry.Name(value))?,
+                value: text(|value| entry.Value(value))?,
+                domain: text(|value| entry.Domain(value))?,
+                path: text(|value| entry.Path(value))?,
+                secure: flag(|value| entry.IsSecure(value))?,
+                http_only: flag(|value| entry.IsHttpOnly(value))?,
+                same_site: Some(match same_site {
+                    COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE => SameSite::None,
+                    COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT => SameSite::Strict,
+                    _ => SameSite::Lax,
+                }),
+                expires: (!session).then_some(expires),
+            });
+        }
+    }
+    Ok(cookies)
+}
+
+/// Reads a string that WebView2 allocates for us.
+fn text(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
+    let mut value = PWSTR::null();
+    read(&mut value)?;
+    Ok(take_pwstr(value))
+}
+
+fn flag(read: impl FnOnce(*mut BOOL) -> Result<()>) -> Result<bool> {
+    let mut value = BOOL::default();
+    read(&mut value)?;
+    Ok(value.as_bool())
+}
+
+fn to_rect(rect: PageRect) -> RECT {
+    RECT {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.width,
+        bottom: rect.y + rect.height,
+    }
+}
+
+fn report(what: &str, result: Result<()>) {
+    if let Err(error) = result {
+        log::error!("could not {what}: {error}");
+    }
+}

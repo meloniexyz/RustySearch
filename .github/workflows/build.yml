@@ -1,0 +1,99 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: WebView2 build
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Play a YouTube video
+        shell: pwsh
+        run: ./scripts/try-youtube.ps1 -Program target/release/rustysearch.exe -Output try
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: youtube-test
+          path: try
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webview2-program
+          path: target/release/rustysearch.exe
+
+  servo:
+    name: Servo build
+    runs-on: windows-2022
+    timeout-minutes: 350
+    env:
+      # Servo's C++ parts need clang on Windows, and its link step needs lld.
+      CC_x86_64_pc_windows_msvc: clang-cl.exe
+      CXX_x86_64_pc_windows_msvc: clang-cl.exe
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link.exe
+      # The same stack size Servo's own builds use, so that deeply nested pages do not crash.
+      SERVO_STYLE_THREAD_STACK_SIZE_KB: "8192"
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      PYTHON3: python
+      # A short path, because some of Servo's build files have very long names.
+      CARGO_TARGET_DIR: C:\t
+      GSTREAMER: C:\gst\gstreamer\1.0\msvc_x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-directories: C:\t
+          # Keep what was built even if a later step fails. A build from nothing takes hours.
+          cache-on-failure: true
+      - name: Install GStreamer
+        shell: pwsh
+        run: ./scripts/install-gstreamer.ps1 -Folder C:\gst
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GSTREAMER\bin;C:\Program Files\LLVM\bin;$env:PATH"
+          $env:PKG_CONFIG = "$env:GSTREAMER\bin\pkg-config.exe"
+          $env:PKG_CONFIG_PATH = "$env:GSTREAMER\lib\pkgconfig"
+          cargo build --locked --profile servo -p rustysearch-servo --features media
+      - name: Collect the program and its libraries
+        shell: pwsh
+        run: ./scripts/package-servo.ps1 -Build C:\t\servo -GStreamer $env:GSTREAMER -Output servo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servo-program
+          path: servo
+
+  package:
+    name: RustySearch for Windows
+    needs: [windows, servo]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: webview2-program
+          path: RustySearch
+      - uses: actions/download-artifact@v4
+        with:
+          name: servo-program
+          path: RustySearch/servo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustySearch-windows
+          path: RustySearch

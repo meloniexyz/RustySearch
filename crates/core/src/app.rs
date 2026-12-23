@@ -1,0 +1,847 @@
+//! The window and the browser's state. Everything here is shared by both engines.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use egui::ViewportId;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+use crate::cookies::{self, Cookie};
+use crate::engine::{Engine, EngineKind, Event, PageRect, Painter, Parts, Shortcut, TabId, Waker};
+use crate::launch::{self, Args};
+use crate::store::{Bookmark, Settings, Store, Theme};
+use crate::tabs::Tabs;
+use crate::theme::{self, Palette};
+use crate::ui::{self, Action, Editing, View};
+use crate::{omnibox, platform};
+
+const SAVE_DELAY: Duration = Duration::from_secs(3);
+const COOKIE_EXPORT_LIMIT: Duration = Duration::from_secs(5);
+const MEMORY_REFRESH: Duration = Duration::from_secs(2);
+/// How long to wait for the other engine's program to finish when it hands over.
+const HANDOVER_WAIT_MS: u32 = 15_000;
+
+/// Creates the engine and the painter once the window exists.
+pub type MakeParts =
+    Box<dyn FnOnce(&ActiveEventLoop, Rc<Window>, Waker, &Store) -> Result<Parts, String>>;
+
+/// Runs the browser until the user closes it or switches engine.
+pub fn run(kind: EngineKind, make: MakeParts) {
+    let args = Args::parse(std::env::args().skip(1));
+    let store = match Store::open() {
+        Ok(store) => store,
+        Err(error) => {
+            platform::alert(&format!(
+                "RustySearch cannot open its data folder.\n\n{error}"
+            ));
+            return;
+        }
+    };
+
+    // Started directly, but the user prefers the other engine: let that program run instead.
+    let wanted = store.settings().default_engine;
+    if args.engine.is_none() && wanted != kind && launch::program(wanted).is_some() {
+        match launch::start(wanted, false, args.url.as_deref()) {
+            Ok(()) => return,
+            Err(error) => log::error!("could not start {}: {error}", wanted.name()),
+        }
+    }
+
+    let wait = if args.switched { HANDOVER_WAIT_MS } else { 0 };
+    let Some(instance) = platform::claim_instance(wait) else {
+        platform::show_running_instance();
+        return;
+    };
+
+    let event_loop = EventLoop::new().expect("the event loop starts once");
+    let waker = Waker::new(event_loop.create_proxy());
+    let mut app = App {
+        kind,
+        store,
+        args,
+        waker,
+        make: Some(make),
+        browser: None,
+        next: None,
+    };
+    if let Err(error) = event_loop.run_app(&mut app) {
+        log::error!("event loop failed: {error}");
+    }
+
+    // The engine has to be gone before the other one starts, so that both never run at once.
+    let next = app.next;
+    drop(app);
+    instance.release();
+    if let Some(next) = next
+        && let Err(error) = launch::start(next, true, None)
+    {
+        platform::alert(&format!("Could not start {}.\n\n{error}", next.name()));
+    }
+}
+
+struct App {
+    kind: EngineKind,
+    store: Store,
+    args: Args,
+    waker: Waker,
+    make: Option<MakeParts>,
+    browser: Option<Browser>,
+    /// The engine to start after this program ends.
+    next: Option<EngineKind>,
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(make) = self.make.take() else {
+            return;
+        };
+        match Browser::new(event_loop, self, make) {
+            Ok(browser) => self.browser = Some(browser),
+            Err(error) => {
+                platform::alert(&format!("{} could not start.\n\n{error}", self.kind.name()));
+                // A Servo problem must not lock the user out of the browser.
+                if self.kind == EngineKind::Servo && launch::program(EngineKind::WebView2).is_some()
+                {
+                    self.next = Some(EngineKind::WebView2);
+                }
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        if let Some(browser) = &mut self.browser {
+            browser.poll_engine();
+            self.leave_if_done(event_loop);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(browser) = &mut self.browser {
+            browser.window_event(event);
+            browser.poll_engine();
+            self.leave_if_done(event_loop);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(browser) = &mut self.browser {
+            let next = browser.run_timers(Instant::now());
+            event_loop.set_control_flow(match next {
+                Some(time) => ControlFlow::WaitUntil(time),
+                None => ControlFlow::Wait,
+            });
+            self.leave_if_done(event_loop);
+        }
+    }
+}
+
+impl App {
+    fn leave_if_done(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(browser) = &self.browser
+            && let Some(leaving) = &browser.leaving
+            && leaving.ready
+        {
+            self.next = leaving.switch_to;
+            event_loop.exit();
+        }
+    }
+}
+
+/// The browser is on its way out, and may still be waiting for cookies.
+struct Leaving {
+    /// Set when the user switched engine. Not set when they closed the window.
+    switch_to: Option<EngineKind>,
+    message: String,
+    deadline: Instant,
+    ready: bool,
+}
+
+struct Browser {
+    // Dropped in this order: the engine and painter use the window.
+    engine: Box<dyn Engine>,
+    painter: Box<dyn Painter>,
+    egui_state: egui_winit::State,
+    window: Rc<Window>,
+
+    kind: EngineKind,
+    store: Store,
+    settings: Settings,
+    bookmarks: Vec<Bookmark>,
+    tabs: Tabs,
+    editing: Editing,
+
+    settings_open: bool,
+    page_fullscreen: bool,
+    notice: Option<String>,
+    leaving: Option<Leaving>,
+
+    other_installed: bool,
+    east_asian_font: bool,
+    visible: bool,
+    title: String,
+    modifiers: ModifiersState,
+    cursor: PhysicalPosition<f64>,
+    page_rect: PageRect,
+    shown: Option<TabId>,
+
+    repaint_at: Option<Instant>,
+    save_at: Option<Instant>,
+    memory: Option<u64>,
+    memory_at: Instant,
+}
+
+impl Browser {
+    fn new(event_loop: &ActiveEventLoop, app: &App, make: MakeParts) -> Result<Self, String> {
+        let store = app.store.clone();
+        let settings = store.settings();
+        let attributes = Window::default_attributes()
+            .with_title("RustySearch")
+            .with_inner_size(LogicalSize::new(1280.0, 800.0))
+            .with_min_inner_size(LogicalSize::new(640.0, 400.0))
+            .with_theme(Some(window_theme(settings.theme)))
+            // Shown after the first frame, so that it never flashes white.
+            .with_visible(false);
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            attributes
+                .with_class_name(platform::WINDOW_CLASS)
+                .with_window_icon(winit::window::Icon::from_resource(1, None).ok())
+        };
+        let window = Rc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|e| e.to_string())?,
+        );
+
+        let Parts {
+            mut engine,
+            painter,
+        } = make(event_loop, window.clone(), app.waker.clone(), &store)?;
+        engine.set_dark(settings.theme == Theme::Dark);
+        engine.set_block_ads(settings.block_ads);
+        engine.import_cookies(cookies::take(&store, app.kind));
+
+        let context = egui::Context::default();
+        theme::load_fonts(&context, false);
+        theme::apply(&context, settings.theme);
+        let egui_state = egui_winit::State::new(
+            context,
+            ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            None,
+        );
+
+        // A switch always brings the tabs along, whatever the setting says.
+        let mut tabs = if settings.restore_tabs || app.args.switched {
+            Tabs::restore(store.session())
+        } else {
+            Tabs::restore(Default::default())
+        };
+        if let Some(url) = app
+            .args
+            .url
+            .as_deref()
+            .and_then(|url| omnibox::resolve(url, settings.search))
+        {
+            if tabs.active().is_blank() {
+                tabs.active_mut().url = url;
+            } else {
+                tabs.open(url, true);
+            }
+        }
+
+        let mut browser = Self {
+            engine,
+            painter,
+            egui_state,
+            window,
+            kind: app.kind,
+            bookmarks: store.bookmarks(),
+            store,
+            settings,
+            tabs,
+            editing: Editing::default(),
+            settings_open: false,
+            page_fullscreen: false,
+            notice: None,
+            leaving: None,
+            other_installed: launch::program(app.kind.other()).is_some(),
+            east_asian_font: false,
+            visible: false,
+            title: String::new(),
+            modifiers: ModifiersState::empty(),
+            cursor: PhysicalPosition::default(),
+            page_rect: PageRect::default(),
+            shown: None,
+            repaint_at: None,
+            save_at: None,
+            memory: None,
+            memory_at: Instant::now(),
+        };
+        // The first frame works out where the page goes, so it has to come before the page.
+        browser.draw();
+        browser.show_active_page();
+        if browser.tabs.active().is_blank() {
+            browser.editing.focus_address();
+        }
+        browser.window.set_visible(true);
+        browser.visible = true;
+        browser.window.request_redraw();
+        Ok(browser)
+    }
+
+    fn window_event(&mut self, event: WindowEvent) {
+        match &event {
+            WindowEvent::CloseRequested => {
+                self.leave(None);
+                return;
+            }
+            WindowEvent::RedrawRequested => {
+                self.draw();
+                return;
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::CursorMoved { position, .. } => self.cursor = *position,
+            WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
+                if let Some(shortcut) = self.shortcut(&key.logical_key) {
+                    self.run_shortcut(shortcut);
+                    return;
+                }
+                if key.logical_key == Key::Named(NamedKey::Escape) && self.page_fullscreen {
+                    self.engine.exit_fullscreen();
+                    return;
+                }
+            }
+            _ => {}
+        }
+
+        let over_page = self.shown.is_some() && contains(self.page_rect, self.cursor);
+        if self.engine.window_event(&event, over_page) {
+            return;
+        }
+        if let WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        } = event
+            && !over_page
+        {
+            self.engine.focus_ui();
+        }
+        if self
+            .egui_state
+            .on_window_event(&self.window, &event)
+            .repaint
+        {
+            self.window.request_redraw();
+        }
+    }
+
+    fn shortcut(&self, key: &Key) -> Option<Shortcut> {
+        let name = match key {
+            Key::Character(text) => text.to_uppercase(),
+            Key::Named(NamedKey::Tab) => "Tab".into(),
+            Key::Named(NamedKey::F5) => "F5".into(),
+            Key::Named(NamedKey::F11) => "F11".into(),
+            Key::Named(NamedKey::ArrowLeft) => "Left".into(),
+            Key::Named(NamedKey::ArrowRight) => "Right".into(),
+            _ => return None,
+        };
+        let modifiers = self.modifiers;
+        Shortcut::from_key(
+            &name,
+            modifiers.control_key(),
+            modifiers.shift_key(),
+            modifiers.alt_key(),
+        )
+    }
+
+    fn draw(&mut self) {
+        let size = self.window.inner_size();
+        // A minimised window has no size.
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        if self.settings_open && self.memory_at <= Instant::now() {
+            self.memory = platform::memory_usage();
+            self.memory_at = Instant::now() + MEMORY_REFRESH;
+        }
+
+        let input = self.egui_state.take_egui_input(&self.window);
+        let context = self.egui_state.egui_ctx().clone();
+        let view = View {
+            engine: self.kind,
+            other_installed: self.other_installed,
+            settings: &self.settings,
+            tabs: &self.tabs,
+            bookmarks: &self.bookmarks,
+            settings_open: self.settings_open,
+            fullscreen: self.page_fullscreen,
+            leaving: self
+                .leaving
+                .as_ref()
+                .map(|leaving| leaving.message.as_str()),
+            notice: self.notice.as_deref(),
+            memory: self.memory,
+        };
+        let shows_page = view.shows_page();
+        let mut actions = Vec::new();
+        let mut page_rect = None;
+        let output = context.run_ui(input, |ui| {
+            let engine = &mut self.engine;
+            let new_actions = ui::show(ui, &view, &mut self.editing, &mut |ui, rect| {
+                page_rect = Some(rect);
+                engine.page_ui(ui, rect);
+            });
+            actions.extend(new_actions);
+        });
+
+        self.egui_state
+            .handle_platform_output(&self.window, output.platform_output);
+        let scale = output.pixels_per_point;
+        let primitives = context.tessellate(output.shapes, scale);
+        self.painter.paint(
+            (size.width, size.height),
+            scale,
+            &primitives,
+            &output.textures_delta,
+            Palette::of(self.settings.theme).background,
+        );
+
+        let delay = output
+            .viewport_output
+            .get(&ViewportId::ROOT)
+            .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
+        self.repaint_at = Instant::now().checked_add(delay);
+
+        if let Some(rect) = page_rect.filter(|_| shows_page) {
+            let rect = to_pixels(rect, scale);
+            if rect != self.page_rect {
+                self.page_rect = rect;
+                self.engine.set_page_rect(rect);
+            }
+        }
+        for action in actions {
+            self.act(action);
+        }
+        self.update_title();
+    }
+
+    fn act(&mut self, action: Action) {
+        if self.leaving.is_some() {
+            return;
+        }
+        let active = self.tabs.active().id;
+        match action {
+            Action::NewTab => self.open_tab(String::new(), true),
+            Action::SelectTab(id) => {
+                self.settings_open = false;
+                self.tabs.select(id);
+                self.show_active_page();
+            }
+            Action::CloseTab(id) => self.close_tab(id),
+            Action::Go(text) => {
+                if let Some(url) = omnibox::resolve(&text, self.settings.search) {
+                    self.go(url);
+                }
+            }
+            Action::Open(url) => self.go(url),
+            Action::OpenInNewTab(url) => self.open_tab(url, false),
+            Action::Back => self.engine.back(active),
+            Action::Forward => self.engine.forward(active),
+            Action::Reload => {
+                if self.tabs.active().awake {
+                    self.engine.reload(active);
+                } else {
+                    self.show_active_page();
+                }
+            }
+            Action::Stop => self.engine.stop(active),
+            Action::ToggleBookmark => self.toggle_bookmark(),
+            Action::RemoveBookmark(url) => {
+                self.bookmarks.retain(|bookmark| bookmark.url != url);
+                self.store.save_bookmarks(&self.bookmarks);
+            }
+            Action::ShowSettings(open) => {
+                self.settings_open = open;
+                self.memory_at = Instant::now();
+                self.show_active_page();
+            }
+            Action::Change(settings) => self.change_settings(settings),
+            Action::SwitchEngine => self.leave(Some(self.kind.other())),
+            Action::DismissNotice => self.notice = None,
+        }
+        self.window.request_redraw();
+    }
+
+    fn run_shortcut(&mut self, shortcut: Shortcut) {
+        let active = self.tabs.active().id;
+        match shortcut {
+            Shortcut::NewTab => self.act(Action::NewTab),
+            Shortcut::CloseTab => self.act(Action::CloseTab(active)),
+            Shortcut::ReopenTab => {
+                if let Some(tab) = self.tabs.take_closed() {
+                    self.open_tab(tab.url, true);
+                }
+            }
+            Shortcut::NextTab | Shortcut::PreviousTab => {
+                self.tabs.step(shortcut == Shortcut::NextTab);
+                self.act(Action::SelectTab(self.tabs.active().id));
+            }
+            Shortcut::SelectTab(index) => {
+                self.tabs.select_index(index);
+                self.act(Action::SelectTab(self.tabs.active().id));
+            }
+            Shortcut::FocusAddress => {
+                self.engine.focus_ui();
+                self.editing.focus_address();
+            }
+            Shortcut::Reload if !self.tabs.active().is_blank() => self.act(Action::Reload),
+            Shortcut::Reload => {}
+            Shortcut::Back => self.act(Action::Back),
+            Shortcut::Forward => self.act(Action::Forward),
+            Shortcut::ToggleBookmark => self.act(Action::ToggleBookmark),
+            Shortcut::ToggleSidebar => self.act(Action::Change(Settings {
+                sidebar: !self.settings.sidebar,
+                ..self.settings.clone()
+            })),
+            Shortcut::ToggleFullscreen => {
+                let fullscreen = self.window.fullscreen().is_none();
+                self.set_window_fullscreen(fullscreen);
+            }
+            Shortcut::Settings => self.act(Action::ShowSettings(!self.settings_open)),
+        }
+        self.window.request_redraw();
+    }
+
+    fn open_tab(&mut self, url: String, foreground: bool) {
+        let blank = url.is_empty();
+        self.tabs.open(url, foreground);
+        if foreground {
+            self.settings_open = false;
+            self.show_active_page();
+            if blank {
+                self.engine.focus_ui();
+                self.editing.focus_address();
+            }
+        }
+        self.save_soon();
+    }
+
+    fn close_tab(&mut self, id: TabId) {
+        if self.tabs.get_mut(id).is_some_and(|tab| tab.awake) {
+            self.engine.close(id);
+        }
+        if self.shown == Some(id) {
+            self.shown = None;
+            self.set_page_fullscreen(false);
+        }
+        self.tabs.close(id);
+        self.show_active_page();
+        self.save_soon();
+    }
+
+    /// Takes the active tab to an address.
+    fn go(&mut self, url: String) {
+        self.settings_open = false;
+        let tab = self.tabs.active_mut();
+        tab.url.clone_from(&url);
+        if tab.awake {
+            let id = tab.id;
+            self.engine.navigate(id, &url);
+        }
+        self.show_active_page();
+        self.engine.focus_page();
+        self.save_soon();
+    }
+
+    /// Wakes the active tab if needed, and shows it unless something else covers the page area.
+    fn show_active_page(&mut self) {
+        let covered = self.settings_open || self.leaving.is_some();
+        let tab = self.tabs.active_mut();
+        let page = (!covered && !tab.is_blank()).then_some(tab.id);
+        if let Some(id) = page
+            && !tab.awake
+        {
+            tab.awake = true;
+            tab.crashed = false;
+            self.engine.open(id, &tab.url);
+        }
+        if page != self.shown {
+            self.shown = page;
+            self.engine.show(page);
+        }
+        self.window.request_redraw();
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let tab = self.tabs.active();
+        if tab.is_blank() {
+            return;
+        }
+        let before = self.bookmarks.len();
+        self.bookmarks.retain(|bookmark| bookmark.url != tab.url);
+        if self.bookmarks.len() == before {
+            self.bookmarks.push(Bookmark {
+                title: tab.label(),
+                url: tab.url.clone(),
+            });
+        }
+        self.store.save_bookmarks(&self.bookmarks);
+    }
+
+    fn change_settings(&mut self, settings: Settings) {
+        if settings.theme != self.settings.theme {
+            theme::apply(self.egui_state.egui_ctx(), settings.theme);
+            self.window.set_theme(Some(window_theme(settings.theme)));
+            self.engine.set_dark(settings.theme == Theme::Dark);
+        }
+        if settings.block_ads != self.settings.block_ads {
+            self.engine.set_block_ads(settings.block_ads);
+        }
+        self.settings = settings;
+        self.store.save_settings(&self.settings);
+    }
+
+    fn poll_engine(&mut self) {
+        for event in self.engine.poll() {
+            self.engine_event(event);
+            self.window.request_redraw();
+        }
+    }
+
+    fn engine_event(&mut self, event: Event) {
+        match event {
+            Event::Title(id, title) => {
+                if !self.east_asian_font && theme::needs_east_asian_font(&title) {
+                    theme::load_fonts(self.egui_state.egui_ctx(), true);
+                    self.east_asian_font = true;
+                }
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.title = title;
+                }
+                self.save_soon();
+            }
+            Event::Url(id, url) => {
+                if let Some(tab) = self.tabs.get_mut(id)
+                    && !url.is_empty()
+                {
+                    tab.url = url;
+                }
+                self.save_soon();
+            }
+            Event::Loading(id, loading) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.loading = loading;
+                }
+            }
+            Event::History { tab, back, forward } => {
+                if let Some(tab) = self.tabs.get_mut(tab) {
+                    tab.back = back;
+                    tab.forward = forward;
+                }
+            }
+            Event::Audio(id, audio) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.audio = audio;
+                }
+                self.tabs.touch(id);
+            }
+            Event::Fullscreen(id, fullscreen) => {
+                if self.shown == Some(id) {
+                    self.set_page_fullscreen(fullscreen);
+                }
+            }
+            Event::Popup { token } => {
+                let id = self.tabs.open("about:blank".into(), true);
+                self.tabs.active_mut().awake = true;
+                self.engine.open_popup(id, token);
+                self.show_active_page();
+            }
+            Event::CloseTab(id) => self.close_tab(id),
+            Event::Crashed(id) => {
+                self.put_down(id);
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.crashed = true;
+                }
+                if self.shown == Some(id) {
+                    self.shown = None;
+                    self.set_page_fullscreen(false);
+                    self.notice = Some("This page stopped working. Reload it to try again.".into());
+                }
+            }
+            Event::Shortcut(shortcut) => self.run_shortcut(shortcut),
+            Event::PageFocused => self.egui_state.egui_ctx().memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            }),
+            Event::CookiesExported(cookies) => self.finish_leaving(cookies),
+            Event::Failed(message) => self.notice = Some(message),
+            Event::Repaint => {}
+        }
+    }
+
+    /// Marks a tab as having no live page.
+    fn put_down(&mut self, id: TabId) {
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.awake = false;
+            tab.loading = false;
+            tab.audio = false;
+            tab.back = false;
+            tab.forward = false;
+        }
+    }
+
+    fn set_page_fullscreen(&mut self, fullscreen: bool) {
+        if self.page_fullscreen != fullscreen {
+            self.page_fullscreen = fullscreen;
+            self.set_window_fullscreen(fullscreen);
+        }
+    }
+
+    fn set_window_fullscreen(&self, fullscreen: bool) {
+        self.window
+            .set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+    }
+
+    /// Starts closing the browser. If a different engine runs next, its cookies are collected first.
+    fn leave(&mut self, switch_to: Option<EngineKind>) {
+        if self.leaving.is_some() {
+            return;
+        }
+        let next = switch_to.unwrap_or(self.settings.default_engine);
+        let export = next != self.kind && self.other_installed;
+        self.leaving = Some(Leaving {
+            switch_to,
+            message: format!("Switching to {}…", next.name()),
+            deadline: Instant::now() + COOKIE_EXPORT_LIMIT,
+            ready: !export,
+        });
+        self.set_page_fullscreen(false);
+        self.save_now();
+        if switch_to.is_some() {
+            // Shows the message right away, because collecting cookies can block for a moment.
+            self.show_active_page();
+            self.draw();
+        } else {
+            self.window.set_visible(false);
+        }
+        if export {
+            self.engine.export_cookies();
+        }
+    }
+
+    fn finish_leaving(&mut self, cookies: Vec<Cookie>) {
+        let Some(leaving) = &mut self.leaving else {
+            return;
+        };
+        if leaving.ready {
+            return;
+        }
+        leaving.ready = true;
+        if let Err(error) = cookies::write(&self.store, self.kind.other(), cookies) {
+            log::error!("could not hand over cookies: {error}");
+        }
+    }
+
+    fn save_soon(&mut self) {
+        self.save_at
+            .get_or_insert_with(|| Instant::now() + SAVE_DELAY);
+    }
+
+    fn save_now(&mut self) {
+        self.save_at = None;
+        self.store.save_session(&self.tabs.session());
+    }
+
+    /// Runs whatever is due, and returns when to wake up next. `None` means only for events.
+    fn run_timers(&mut self, now: Instant) -> Option<Instant> {
+        if self.repaint_at.is_some_and(|time| time <= now) {
+            self.repaint_at = None;
+            self.window.request_redraw();
+        }
+        if self.save_at.is_some_and(|time| time <= now) {
+            self.save_now();
+        }
+        if let Some(leaving) = &mut self.leaving
+            && leaving.deadline <= now
+            && !leaving.ready
+        {
+            log::error!("gave up waiting for cookies");
+            leaving.ready = true;
+        }
+        if self.settings_open && self.memory_at <= now {
+            self.window.request_redraw();
+        }
+
+        let sleep_after = Duration::from_secs(u64::from(self.settings.sleep_after) * 60);
+        let mut next_sleep = None;
+        if !sleep_after.is_zero() {
+            for id in self.tabs.sleepy(now, sleep_after) {
+                self.engine.close(id);
+                self.put_down(id);
+                self.window.request_redraw();
+            }
+            next_sleep = self.tabs.next_sleep(sleep_after);
+        }
+
+        [
+            self.repaint_at,
+            self.save_at,
+            next_sleep,
+            self.leaving.as_ref().map(|leaving| leaving.deadline),
+            // A little after the refresh is due, so that a pending redraw is not asked for twice.
+            self.settings_open
+                .then(|| self.memory_at.max(now + Duration::from_millis(100))),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn update_title(&mut self) {
+        let tab = self.tabs.active();
+        let title = if tab.is_blank() {
+            "RustySearch".to_owned()
+        } else {
+            format!("{} - RustySearch", tab.label())
+        };
+        if title != self.title {
+            self.window.set_title(&title);
+            self.title = title;
+        }
+    }
+}
+
+fn window_theme(theme: Theme) -> winit::window::Theme {
+    match theme {
+        Theme::Dark => winit::window::Theme::Dark,
+        Theme::Light => winit::window::Theme::Light,
+    }
+}
+
+fn contains(rect: PageRect, position: PhysicalPosition<f64>) -> bool {
+    let x = position.x as i32;
+    let y = position.y as i32;
+    (rect.x..rect.x + rect.width).contains(&x) && (rect.y..rect.y + rect.height).contains(&y)
+}
+
+fn to_pixels(rect: egui::Rect, scale: f32) -> PageRect {
+    let left = (rect.left() * scale).round() as i32;
+    let top = (rect.top() * scale).round() as i32;
+    PageRect {
+        x: left,
+        y: top,
+        width: ((rect.right() * scale).round() as i32 - left).max(1),
+        height: ((rect.bottom() * scale).round() as i32 - top).max(1),
+    }
+}
