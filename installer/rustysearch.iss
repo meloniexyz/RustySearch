@@ -45,6 +45,9 @@ SetupWindowTitle=RustySearch
 Type: filesandordirs; Name: "{app}\servo"
 
 [Files]
+Source: "install.png"; Flags: dontcopy
+Source: "track.png"; Flags: dontcopy
+Source: "bar.png"; Flags: dontcopy
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
@@ -61,6 +64,8 @@ const
 
 var
   DesktopIcon: TNewCheckBox;
+  InstallButton: TBitmapButton;
+  Track, Bar: TBitmapImage;
 
 function WantsDesktopIcon: Boolean;
 begin
@@ -118,49 +123,89 @@ begin
   Control.Top := Top;
 end;
 
+procedure InstallClicked(Sender: TObject);
+begin
+  WizardForm.NextButton.OnClick(WizardForm.NextButton);
+end;
+
+procedure LoadPicture(Image: TPngImage; Name: String);
+begin
+  ExtractTemporaryFile(Name);
+  Image.LoadFromFile(ExpandConstant('{tmp}\' + Name));
+end;
+
+function NewBar(Picture: String; Width: Integer): TBitmapImage;
+begin
+  Result := TBitmapImage.Create(WizardForm);
+  Result.Parent := WizardForm.InstallingPage;
+  Result.Stretch := True;
+  LoadPicture(Result.PngImage, Picture);
+  Result.Height := ScaleY(6);
+  Center(Result, ScaleY(30), Width);
+end;
+
 procedure InitializeWizard;
+var
+  BarWidth: Integer;
 begin
   CreateCustomPage(wpWelcome, '', '');
+
+  InstallButton := TBitmapButton.Create(WizardForm);
+  InstallButton.Parent := WizardForm;
+  InstallButton.Caption := 'Install';
+  InstallButton.Stretch := True;
+  LoadPicture(InstallButton.PngImage, 'install.png');
+  InstallButton.Height := ScaleY(44);
+  InstallButton.Cursor := crHand;
+  InstallButton.OnClick := @InstallClicked;
+  Center(InstallButton, WizardForm.ClientHeight * 282 div 432, ScaleX(200));
 
   DesktopIcon := TNewCheckBox.Create(WizardForm);
   DesktopIcon.Parent := WizardForm;
   DesktopIcon.Caption := 'Add a desktop shortcut';
   DesktopIcon.Checked := True;
   DesktopIcon.Height := ScaleY(20);
-  Center(DesktopIcon, WizardForm.ClientHeight * 355 div 432, ScaleX(160));
+  Center(DesktopIcon, WizardForm.ClientHeight * 350 div 432, ScaleX(150));
+
+  BarWidth := WizardForm.ClientWidth * 60 div 100;
+  Track := NewBar('track.png', BarWidth);
+  Bar := NewBar('bar.png', BarWidth);
+  Bar.Width := 0;
+end;
+
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+begin
+  if MaxProgress > 0 then
+    Bar.Width := Round(Track.Width * (CurProgress / MaxProgress));
 end;
 
 { The background already shows the logo and name, so only the controls that matter stay. }
 procedure CurPageChanged(CurPageID: Integer);
 var
-  Failed: Boolean;
+  Installing, Failed: Boolean;
 begin
+  Installing := CurPageID = wpInstalling;
   Failed := CurPageID = wpPreparing;
+  InstallButton.Visible := not Installing and not Failed;
+  DesktopIcon.Visible := InstallButton.Visible;
+
   WizardForm.MainPanel.Visible := False;
   WizardForm.BackButton.Visible := False;
   WizardForm.CancelButton.Visible := Failed;
-  DesktopIcon.Visible := (CurPageID <> wpInstalling) and not Failed;
-  WizardForm.InnerNotebook.Visible := (CurPageID = wpInstalling) or Failed;
+  { The Enter key still presses this one, so it is moved away instead of hidden. }
+  WizardForm.NextButton.Left := -WizardForm.ClientWidth;
 
+  WizardForm.InnerNotebook.Visible := Installing or Failed;
   WizardForm.InnerNotebook.Left := 0;
   WizardForm.InnerNotebook.Width := WizardForm.ClientWidth;
   WizardForm.InnerNotebook.Top := WizardForm.ClientHeight * 270 div 432;
   WizardForm.InnerNotebook.Height := ScaleY(90);
+  WizardForm.FilenameLabel.Visible := False;
+  WizardForm.StatusLabel.Visible := False;
+  WizardForm.ProgressGauge.Visible := False;
 
-  if CurPageID = wpInstalling then
-  begin
-    WizardForm.FilenameLabel.Visible := False;
-    WizardForm.StatusLabel.Visible := False;
-    Center(WizardForm.ProgressGauge, ScaleY(24), WizardForm.ClientWidth * 62 div 100);
-    WizardForm.ProgressGauge.Height := ScaleY(8);
-  end
-  else if not Failed then
-  begin
-    WizardForm.NextButton.Caption := 'Install';
-    WizardForm.NextButton.Font.Size := 11;
-    WizardForm.NextButton.Height := ScaleY(40);
-    Center(WizardForm.NextButton, WizardForm.ClientHeight * 292 div 432, ScaleX(180));
-  end;
+  if InstallButton.Visible then
+    WizardForm.ActiveControl := InstallButton;
 end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
