@@ -6,6 +6,7 @@ pub mod blocklist;
 pub mod cookies;
 pub mod engine;
 mod icons;
+mod import;
 pub mod launch;
 mod omnibox;
 pub mod platform;
@@ -13,6 +14,7 @@ pub mod store;
 mod tabs;
 mod theme;
 mod ui;
+mod welcome;
 
 pub use app::run;
 pub use cookies::{Cookie, SameSite};

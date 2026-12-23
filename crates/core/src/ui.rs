@@ -1,6 +1,8 @@
 //! The interface: sidebar, toolbar, new tab page and settings. It reads the browser's state and
 //! returns what the user asked for as [`Action`]s.
 
+use std::collections::HashSet;
+
 use egui::{
     Align, Align2, CentralPanel, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Panel, Rect,
     Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo, WidgetType, pos2,
@@ -13,6 +15,7 @@ use crate::omnibox;
 use crate::store::{Bookmark, SearchEngine, Settings, Theme};
 use crate::tabs::{Tab, Tabs};
 use crate::theme::Palette;
+use crate::welcome::{self, Welcome};
 
 const SIDEBAR_WIDTH: f32 = 236.0;
 const TOOLBAR_HEIGHT: f32 = 48.0;
@@ -37,6 +40,14 @@ pub enum Action {
     Change(Settings),
     SwitchEngine,
     DismissNotice,
+    ShowWelcome,
+    /// Bring things from the browsers with these positions in the setup's list.
+    Import {
+        sources: Vec<usize>,
+        bookmarks: bool,
+        preferences: bool,
+    },
+    FinishWelcome,
 }
 
 /// What the interface needs to know to draw itself.
@@ -68,6 +79,9 @@ pub struct Editing {
     focus_address: bool,
     search: String,
     last_tab: Option<TabId>,
+    open_folders: HashSet<String>,
+    /// Set while the setup covers the whole window.
+    pub welcome: Option<Welcome>,
 }
 
 impl Editing {
@@ -83,9 +97,18 @@ pub fn show(
     editing: &mut Editing,
     page: &mut dyn FnMut(&mut Ui, Rect),
 ) -> Vec<Action> {
-    let palette = Palette::of(view.settings.theme);
+    let palette = Palette::of(view.settings.theme, view.settings.accent);
     let mut actions = Vec::new();
     let plain = Frame::NONE.fill(palette.background);
+
+    if view.leaving.is_none()
+        && let Some(welcome) = &mut editing.welcome
+    {
+        CentralPanel::default().frame(plain).show_inside(ui, |ui| {
+            welcome::show(ui, view, welcome, palette, &mut actions);
+        });
+        return actions;
+    }
 
     if !view.fullscreen {
         if view.settings.sidebar {
@@ -98,7 +121,7 @@ pub fn show(
                         .fill(palette.sidebar)
                         .inner_margin(Margin::same(8)),
                 )
-                .show_inside(ui, |ui| sidebar(ui, view, palette, &mut actions));
+                .show_inside(ui, |ui| sidebar(ui, view, palette, editing, &mut actions));
         }
         Panel::top("toolbar")
             .exact_size(TOOLBAR_HEIGHT)
@@ -140,7 +163,13 @@ pub fn show(
     actions
 }
 
-fn sidebar(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action>) {
+fn sidebar(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    editing: &mut Editing,
+    actions: &mut Vec<Action>,
+) {
     ui.spacing_mut().item_spacing.y = 2.0;
     if row(ui, palette, "New tab", Lead::Icon(Icon::Plus), false, None).clicked {
         actions.push(Action::NewTab);
@@ -197,28 +226,67 @@ fn sidebar(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action>
             ui.label(RichText::new("Bookmarks").size(12.0).color(palette.muted));
         });
         ui.add_space(4.0);
-        for bookmark in view.bookmarks {
+        let (loose, filed): (Vec<_>, Vec<_>) =
+            view.bookmarks.iter().partition(|b| b.folder.is_empty());
+        for bookmark in loose {
+            bookmark_row(ui, palette, bookmark, actions);
+        }
+        // Folders keep the order of their first bookmark.
+        let mut folders: Vec<(&str, Vec<&Bookmark>)> = Vec::new();
+        for bookmark in filed {
+            match folders
+                .iter_mut()
+                .find(|(name, _)| *name == bookmark.folder)
+            {
+                Some((_, inside)) => inside.push(bookmark),
+                None => folders.push((&bookmark.folder, vec![bookmark])),
+            }
+        }
+        for (name, inside) in folders {
+            let open = editing.open_folders.contains(name);
+            let label = format!("{name} ({})", inside.len());
             let result = ui
-                .push_id(&bookmark.url, |ui| {
-                    row(
-                        ui,
-                        palette,
-                        &bookmark.title,
-                        Lead::Letter,
-                        false,
-                        Some("Remove bookmark"),
-                    )
+                .push_id(("folder", name), |ui| {
+                    row(ui, palette, &label, Lead::Icon(Icon::Folder), false, None)
                 })
                 .inner;
-            if result.removed {
-                actions.push(Action::RemoveBookmark(bookmark.url.clone()));
-            } else if result.middle_clicked {
-                actions.push(Action::OpenInNewTab(bookmark.url.clone()));
-            } else if result.clicked {
-                actions.push(Action::Open(bookmark.url.clone()));
+            if result.clicked && !editing.open_folders.remove(name) {
+                editing.open_folders.insert(name.to_owned());
+            }
+            if open {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        for bookmark in inside {
+                            bookmark_row(ui, palette, bookmark, actions);
+                        }
+                    });
+                });
             }
         }
     });
+}
+
+fn bookmark_row(ui: &mut Ui, palette: Palette, bookmark: &Bookmark, actions: &mut Vec<Action>) {
+    let result = ui
+        .push_id(&bookmark.url, |ui| {
+            row(
+                ui,
+                palette,
+                &bookmark.title,
+                Lead::Letter,
+                false,
+                Some("Remove bookmark"),
+            )
+        })
+        .inner;
+    if result.removed {
+        actions.push(Action::RemoveBookmark(bookmark.url.clone()));
+    } else if result.middle_clicked {
+        actions.push(Action::OpenInNewTab(bookmark.url.clone()));
+    } else if result.clicked {
+        actions.push(Action::Open(bookmark.url.clone()));
+    }
 }
 
 enum Lead {
@@ -583,6 +651,9 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                         ui.selectable_value(&mut changed.theme, Theme::Light, "Light");
                         ui.selectable_value(&mut changed.theme, Theme::Dark, "Dark");
                     });
+                    setting(ui, palette, "Colour", "Used for highlights and buttons.", |ui| {
+                        welcome::accents(ui, &mut changed.accent, changed.theme, palette);
+                    });
                 });
 
                 card(ui, palette, "Browsing", |ui| {
@@ -601,6 +672,20 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                     setting(ui, palette, "Reopen tabs", "Bring back your tabs when RustySearch starts.", |ui| {
                         ui.checkbox(&mut changed.restore_tabs, "");
                     });
+                });
+
+                card(ui, palette, "Setup", |ui| {
+                    setting(
+                        ui,
+                        palette,
+                        "Import from another browser",
+                        "Opens the setup again, to bring bookmarks and preferences.",
+                        |ui| {
+                            if ui.button("Open setup").clicked() {
+                                actions.push(Action::ShowWelcome);
+                            }
+                        },
+                    );
                 });
 
                 card(ui, palette, "Memory", |ui| {
@@ -660,7 +745,13 @@ fn card(ui: &mut Ui, palette: Palette, title: &str, content: impl FnOnce(&mut Ui
 }
 
 /// A title and note on the left, and its control on the right.
-fn setting(ui: &mut Ui, palette: Palette, title: &str, note: &str, control: impl FnOnce(&mut Ui)) {
+pub fn setting(
+    ui: &mut Ui,
+    palette: Palette,
+    title: &str,
+    note: &str,
+    control: impl FnOnce(&mut Ui),
+) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -678,7 +769,7 @@ fn setting(ui: &mut Ui, palette: Palette, title: &str, note: &str, control: impl
     ui.add_space(4.0);
 }
 
-fn choice<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
     let current = options
         .iter()
         .find(|(option, _)| option == value)

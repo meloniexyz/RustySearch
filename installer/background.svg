@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1788" height="1296" viewBox="0 0 596 432">
+  <defs>
+    <radialGradient id="glow" cx="298" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(298 0) scale(400 300) translate(-298 0)">
+      <stop offset="0" stop-color="#3574fc" stop-opacity=".42"/>
+      <stop offset=".5" stop-color="#3574fc" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#3574fc" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="596" height="432" fill="#0c0c0c"/>
+  <rect width="596" height="432" fill="url(#glow)"/>
+  <g fill="none" stroke="#3574fc">
+    <circle cx="298" cy="104" r="78" stroke-opacity=".20"/>
+    <circle cx="298" cy="104" r="124" stroke-opacity=".12"/>
+    <circle cx="298" cy="104" r="180" stroke-opacity=".07"/>
+  </g>
+  <rect x="254" y="60" width="88" height="88" rx="19" fill="#141414" stroke="#2c2c2c"/>
+  <circle cx="293.5" cy="98.8" r="16" fill="none" stroke="#e1e1e1" stroke-width="8"/>
+  <path d="M307.5 112.8 322 127.3" stroke="#3574fc" stroke-width="9.5" stroke-linecap="round"/>
+  <g font-family="Ubuntu, Segoe UI, sans-serif" text-anchor="middle">
+    <text x="298" y="202" font-size="34" font-weight="500" fill="#f2f2f2">RustySearch</text>
+    <text x="298" y="228" font-size="14" fill="#a0a0a0">A light, simple browser with two engines</text>
+  </g>
+</svg>
