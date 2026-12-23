@@ -174,9 +174,13 @@ begin
 end;
 
 procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var
+  Filled: Int64;
 begin
-  if MaxProgress > 0 then
-    Bar.Width := Round(Track.Width * (CurProgress / MaxProgress));
+  if MaxProgress <= 0 then
+    exit;
+  Filled := Track.Width;
+  Bar.Width := Filled * CurProgress div MaxProgress;
 end;
 
 { The background already shows the logo and name, so only the controls that matter stay. }
