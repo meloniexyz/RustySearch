@@ -15,12 +15,12 @@ use rustysearch_core::{
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
@@ -40,6 +40,13 @@ const COOKIE_PAGE: TabId = 0;
 /// uBlock Origin Lite, unpacked next to the program by the installer.
 const BLOCKER_FOLDER: &str = "ublock";
 const BLOCKER_NAME: &str = "uBlock Origin Lite";
+
+/// Runs in a page of the ad blocker, and finishes when its scripts for other pages are in place.
+/// It gives up after ten seconds.
+const BLOCKER_READY: &str = r#"{
+    "awaitPromise": true,
+    "expression": "(async () => { for (let tries = 0; tries < 100; tries++) { if ((await chrome.scripting.getRegisteredContentScripts()).length) return; await new Promise((next) => setTimeout(next, 100)); } })()"
+}"#;
 
 /// What a page does as soon as it exists.
 enum Start {
@@ -495,7 +502,7 @@ impl Inner {
         let handler =
             ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, blocker| {
                 match result {
-                    Ok(()) => inner.blocker_loaded(blocker),
+                    Ok(()) => inner.prepare_blocker(blocker),
                     Err(error) => inner.blocker_failed(&error),
                 }
                 Ok(())
@@ -503,6 +510,47 @@ impl Inner {
         let result = unsafe { profile.AddBrowserExtension(&HSTRING::from(folder), &handler) };
         if let Err(error) = result {
             self.blocker_failed(&error);
+        }
+    }
+
+    /// A new ad blocker needs a moment before it can change pages, which is how it removes the ads
+    /// in YouTube's videos. Only a page of its own can tell when it is ready, so this opens one that
+    /// nobody sees.
+    fn prepare_blocker(self: &Rc<Self>, blocker: Option<ICoreWebView2BrowserExtension>) {
+        let (Some(blocker), Some(environment)) = (blocker, self.environment.borrow().clone())
+        else {
+            return self.blocker_loaded(None);
+        };
+        let page = Rc::new(Cell::new(None::<ICoreWebView2Controller>));
+        // Whatever goes wrong here, the ad blocker is there and pages must not wait any longer.
+        let finish: Rc<dyn Fn(Result<()>)> = {
+            let (inner, blocker, page) = (self.clone(), blocker.clone(), page.clone());
+            Rc::new(move |result| {
+                report("wait for the ad blocker", result);
+                if let Some(page) = page.take() {
+                    report("close its page", unsafe { page.Close() });
+                }
+                inner.blocker_loaded(Some(blocker.clone()));
+            })
+        };
+        let next = finish.clone();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                let asked = result.and_then(|()| unsafe {
+                    let controller = controller.ok_or_else(windows::core::Error::empty)?;
+                    page.set(Some(controller.clone()));
+                    controller.SetIsVisible(false)?;
+                    ask_blocker(&controller.CoreWebView2()?, &blocker, next.clone())
+                });
+                if asked.is_err() {
+                    next(asked);
+                }
+                Ok(())
+            },
+        ));
+        let result = unsafe { environment.CreateCoreWebView2Controller(self.window, &handler) };
+        if result.is_err() {
+            finish(result);
         }
     }
 
@@ -826,6 +874,42 @@ impl Inner {
             // WebView2 restarts its other processes by itself.
             _ => {}
         }
+    }
+}
+
+/// Calls `next` once the ad blocker has put its scripts in place.
+fn ask_blocker(
+    webview: &ICoreWebView2,
+    blocker: &ICoreWebView2BrowserExtension,
+    next: Rc<dyn Fn(Result<()>)>,
+) -> Result<()> {
+    let id = text(|value| unsafe { blocker.Id(value) })?;
+    let handler = NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
+        let answer = next.clone();
+        let handler =
+            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _| {
+                answer(result);
+                Ok(())
+            }));
+        let result = webview
+            .ok_or_else(windows::core::Error::empty)
+            .and_then(|webview| unsafe {
+                webview.CallDevToolsProtocolMethod(
+                    w!("Runtime.evaluate"),
+                    &HSTRING::from(BLOCKER_READY),
+                    &handler,
+                )
+            });
+        if result.is_err() {
+            next(result);
+        }
+        Ok(())
+    }));
+    unsafe {
+        webview.add_NavigationCompleted(&handler, &mut 0)?;
+        webview.Navigate(&HSTRING::from(format!(
+            "chrome-extension://{id}/manifest.json"
+        )))
     }
 }
 

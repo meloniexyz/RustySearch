@@ -25,17 +25,13 @@ await new Promise((open, fail) => {
   socket.onopen = open;
   socket.onerror = fail;
 });
-let next = 1;
+// One question at a time, so every message is the answer to the last one.
 function evaluate(expression) {
-  const id = next++;
   const params = { expression, returnByValue: true, awaitPromise: true };
-  socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params }));
-  return new Promise((done) =>
-    socket.addEventListener("message", ({ data }) => {
-      const message = JSON.parse(data);
-      if (message.id === id) done(message.result?.result?.value);
-    }),
-  );
+  socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params }));
+  return new Promise((done) => {
+    socket.onmessage = ({ data }) => done(JSON.parse(data).result?.result?.value);
+  });
 }
 
 const look = `(async () => {
@@ -50,7 +46,7 @@ const look = `(async () => {
 })()`;
 
 let last = null;
-for (let second = 0; second < 30; second++) {
+for (let second = 0; second < 10; second++) {
   last = await evaluate(look);
   const blocked = last && last.otherHost && !last.adHost && last.adPlacements === 0;
   const open = last && last.otherHost && last.adHost && last.adPlacements === 1;
