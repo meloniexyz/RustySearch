@@ -6,40 +6,40 @@ permissions:
   contents: read
   actions: read
 jobs:
-  measure:
+  windows:
+    name: WebView2 build
     runs-on: windows-2022
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        page: [yts]
-        round: [1, 2, 3]
-    env:
-      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release
+        env: { CARGO_PROFILE_RELEASE_DEBUG: full, CARGO_PROFILE_RELEASE_STRIP: none }
+      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webview2-program
+          path: |
+            target/release/rustysearch.exe
+            target/release/rustysearch.pdb
+            target/release/ublock
+
+  debug:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: new, run-id: 51644399572, github-token: '${{ github.token }}' }
+        with: { name: webview2-program, path: new }
       - shell: pwsh
         run: |
-          gh release download --repo brave/brave-browser --pattern BraveBrowserStandaloneSilentSetup.exe
-          Start-Process .\BraveBrowserStandaloneSilentSetup.exe -Wait
-          $brave = Get-ChildItem "$env:ProgramFiles\BraveSoftware","$env:LOCALAPPDATA\BraveSoftware" -Recurse -Filter brave.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          Start-Process python -ArgumentList '-m','http.server','9334','--bind','127.0.0.1','--directory','exp' -WindowStyle Hidden
-          $page = '${{ matrix.page }}'
-          $url = @{ video = 'http://127.0.0.1:9334/loop.html'; verge = 'https://www.theverge.com/'; yt = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'; yts = 'https://www.youtube.com/results?search_query=lofi' }[$page]
-          $r = (Get-ChildItem new -Recurse -Filter rustysearch.exe).FullName
-          $auto = '--autoplay-policy=no-user-gesture-required'
-          $n = 'rustysearch','msedgewebview2'
-          function B { ./exp/measure.ps1 -Label "$page brave" -Exe $brave.FullName -Arguments '--no-first-run','--no-default-browser-check',$auto,$url -Names brave -Settle 40 }
-          function M($l, $f) { ./exp/measure.ps1 -Label "$page $l" -Exe $r -Arguments $url -Flags "$auto $f" -Names $n -Settle 40 }
-          # The first start of each is not measured: it sets up the profile.
-          $null = ./exp/measure.ps1 -Label x -Exe $brave.FullName -Arguments '--no-first-run',$url -Names brave -Settle 15 -Window 1
-          $null = ./exp/measure.ps1 -Label x -Exe $r -Arguments $url -Names $n -Settle 10 -Window 1
-          $env:SHOTS = '1'
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          M 'plain' ''
-          B
-          [Windows.Forms.Cursor]::Position = [Drawing.Point]::new(2, 2)
-          M 'away' ''
-          ./exp/measure.ps1 -Label "$page braveaway" -Exe $brave.FullName -Arguments '--no-first-run','--no-default-browser-check',$auto,$url -Names brave -Settle 40
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          "cdb: $(Test-Path $cdb)"
+          $env:RUSTYSEARCH_DATA = Join-Path $env:RUNNER_TEMP data
+          $null = mkdir $env:RUSTYSEARCH_DATA
+          Set-Content "$env:RUSTYSEARCH_DATA/settings.json" '{"welcomed":true}'
+          $env:_NT_SYMBOL_PATH = "$pwd\new;srv*C:\sym*https://msdl.microsoft.com/download/symbols"
+          $p = Start-Process $cdb -PassThru -NoNewWindow -RedirectStandardOutput cdb.txt -ArgumentList '-g','-G','-lines','-c','".lines;.exr -1;.ecxr;kn 60;u @rip L4;q"','new\rustysearch.exe','https://www.youtube.com/'
+          if (-not $p.WaitForExit(150000)) { 'cdb still running'; $p.Kill() }
+          Get-Content cdb.txt | Select-String -NotMatch 'ModLoad' | Select-Object -Last 120

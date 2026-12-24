@@ -264,7 +264,9 @@ impl Engine for WebView2 {
 
     fn poll(&mut self) -> Vec<Event> {
         for page in self.0.closing.take() {
+            eprintln!("TRACE closing");
             report("close the page", unsafe { page.Close() });
+            eprintln!("TRACE closed");
         }
         self.0.events.take()
     }
@@ -451,6 +453,7 @@ impl Inner {
     }
 
     fn begin(&self, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
+        eprintln!("TRACE begin");
         match start {
             Start::Url(url) => {
                 if let Err(error) = unsafe { page.webview.Navigate(&HSTRING::from(url.as_str())) } {
