@@ -32,6 +32,9 @@ jobs:
         run: |
           ./scripts/get-ublock.ps1 -Output target/release/ublock
           ./scripts/try-blocker.ps1 -Program target/release/rustysearch.exe -Output try/blocker
+      - name: Open and close tabs
+        shell: pwsh
+        run: ./scripts/try-tabs.ps1 -Program target/release/rustysearch.exe -Output try/tabs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
