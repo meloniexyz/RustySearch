@@ -14,14 +14,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release
-      - name: Use the window without a title bar
+      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
         shell: pwsh
-        run: ./scripts/try-window.ps1 -Program target/release/rustysearch.exe -Output try/window
-      - name: Block ads on YouTube
-        shell: pwsh
-        run: |
-          ./scripts/get-ublock.ps1 -Output target/release/ublock
-          ./scripts/try-blocker.ps1 -Program target/release/rustysearch.exe -Output try/blocker
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webview2-program
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
+
+  window:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: webview2-program, path: new }
+      - shell: pwsh
+        run: ./scripts/try-window.ps1 -Program new/rustysearch.exe -Output try/window
       - name: Show screens
         if: always()
         shell: pwsh
@@ -31,23 +43,27 @@ jobs:
             $i=[Drawing.Image]::FromFile($f.FullName); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
             "SHOT $($f.BaseName) " + [Convert]::ToBase64String($m.ToArray())
           }
-      - uses: actions/upload-artifact@v4
+  blocker:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: webview2-program, path: new }
+      - shell: pwsh
+        run: ./scripts/try-blocker.ps1 -Program new/rustysearch.exe -Output try/blocker
+      - name: Show screens
         if: always()
-        with:
-          name: webview2-test
-          path: try
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: webview2-program
-          path: |
-            target/release/rustysearch.exe
-            target/release/ublock
-
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem try -Recurse -Filter *.png) {
+            $i=[Drawing.Image]::FromFile($f.FullName); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
+            "SHOT $($f.BaseName) " + [Convert]::ToBase64String($m.ToArray())
+          }
   measure:
     needs: windows
-    if: always()
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -79,6 +95,6 @@ jobs:
           if ('${{ matrix.round }}' -eq '1') { $env:SHOTS = '1' }
           B
           M 'new' ''
-          M 'lowend' '--enable-low-end-device-mode'
-          M 'lowend+js' '--enable-low-end-device-mode --js-flags=--optimize-for-size'
-          M 'js' '--js-flags=--optimize-for-size'
+          M 'new again' ''
+          B
+          M 'new js' '--js-flags=--optimize-for-size'

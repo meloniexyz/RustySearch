@@ -87,7 +87,9 @@ try {
     Click ($right - 115) ($outer.Top + 20)
     Assert 'Minimised' ([Win]::IsIconic($window)) $true
     $null = [Win]::ShowWindow($window, 9)
+    $null = [Win]::SetForegroundWindow($window)
     Start-Sleep 1
+    Save-Screen 'restored'
     Click ($right - 23) ($outer.Top + 20)
     if (-not $browser.WaitForExit(10000)) { throw 'the close button did not close RustySearch' }
     Assert 'Exit code' $browser.ExitCode 0

@@ -20,10 +20,10 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 
 ## What it does
 
-- Tabs and bookmarks in a sidebar, and one address bar for addresses and searches
+- Tabs in the title bar, one address bar for addresses and searches, and a sidebar for bookmarks
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Background tabs go to sleep after 15 minutes, which frees their memory
-- Blocks common ad and tracking hosts, except on YouTube
+- Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
 - Settings for the default engine, search engine, theme, sleep time and reopening tabs
 
 ## Known limits
@@ -44,7 +44,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 | Ctrl+R or F5 | Reload |
 | Alt+Left, Alt+Right | Back, forward |
 | Ctrl+D | Bookmark the page |
-| Ctrl+B | Show or hide the sidebar |
+| Ctrl+B | Show or hide the bookmarks sidebar |
 | Ctrl+, | Settings |
 | F11 | Full screen |
 

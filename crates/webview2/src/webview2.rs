@@ -42,6 +42,7 @@ const BROWSER_ARGUMENTS: &str = "";
 
 /// uBlock Origin Lite, unpacked next to the program by the installer.
 const BLOCKER_FOLDER: &str = "ublock";
+const BLOCKER_NAME: &str = "uBlock Origin Lite";
 
 /// What a page does as soon as it exists.
 enum Start {
@@ -477,7 +478,8 @@ impl Inner {
             let owner = profile.clone();
             profile.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(
                 Box::new(move |result, list| {
-                    let known = result.and_then(|()| list.map_or(Ok(None), |list| first(&list)));
+                    let known =
+                        result.and_then(|()| list.map_or(Ok(None), |list| find_blocker(&list)));
                     match known {
                         Ok(Some(blocker)) => inner.blocker_loaded(Some(blocker)),
                         Ok(None) => inner.add_blocker(&owner, &folder),
@@ -831,14 +833,19 @@ impl Inner {
     }
 }
 
-fn first(
+/// The list also names the extensions that WebView2 itself is made with, such as its PDF viewer.
+fn find_blocker(
     list: &ICoreWebView2BrowserExtensionList,
 ) -> Result<Option<ICoreWebView2BrowserExtension>> {
-    unsafe {
-        let mut count = 0;
-        list.Count(&mut count)?;
-        (count > 0).then(|| list.GetValueAtIndex(0)).transpose()
+    let mut count = 0;
+    unsafe { list.Count(&mut count)? };
+    for index in 0..count {
+        let extension = unsafe { list.GetValueAtIndex(index)? };
+        if text(|value| unsafe { extension.Name(value) })? == BLOCKER_NAME {
+            return Ok(Some(extension));
+        }
     }
+    Ok(None)
 }
 
 fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option<Shortcut>> {
