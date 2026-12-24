@@ -6,57 +6,28 @@ permissions:
   contents: read
   actions: read
 jobs:
-  windows:
-    name: WebView2 build
+  github:
     runs-on: windows-2022
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release
-      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
-        shell: pwsh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: webview2-program
-          path: |
-            target/release/rustysearch.exe
-            target/release/ublock
-  package:
-    needs: windows
-    runs-on: windows-2022
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: dist/RustySearch }
-      - uses: actions/download-artifact@v4
-        with: { name: servo-program, path: dist/RustySearch/servo, run-id: 51652299709, github-token: '${{ github.token }}' }
+        with: { name: webview2-program, path: app, run-id: 51659411197, github-token: '${{ github.token }}' }
       - shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" /Odist installer\rustysearch.iss
-      - uses: actions/upload-artifact@v4
-        with: { name: setup, path: dist/RustySearchSetup.exe }
-  try:
-    needs: package
-    runs-on: windows-2022
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [update, installer]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: setup, path: dist }
-      - shell: pwsh
-        run: ./scripts/try-${{ matrix.what }}.ps1 -Installer dist/RustySearchSetup.exe -Output try/${{ matrix.what }}
-      - name: Show screens
-        if: always()
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          foreach ($f in Get-ChildItem try -Recurse -Filter *.png) {
-            $i=[Drawing.Image]::FromFile($f.FullName); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
-            "SHOT $($f.BaseName) " + [Convert]::ToBase64String($m.ToArray())
-          }
+          Set-Content app/unins000.exe ''
+          $env:RUST_LOG='info'
+          $env:RUSTYSEARCH_DATA="$PWD\data"; mkdir data,site | Out-Null
+          Set-Content data/settings.json '{"welcomed":true}'
+          # 1: the real API of a public project
+          $env:RUSTYSEARCH_UPDATES='https://api.github.com/repos/uBlockOrigin/uBOL-home/releases/latest'
+          $b=Start-Process app/rustysearch.exe -PassThru -RedirectStandardError api.txt; sleep 40; $b.Kill(); $b.WaitForExit()
+          "RESULT api: " + ((Get-Content api.txt | Select-String 'update') -join ' | ')
+          # 2: a real release file, behind GitHub's redirect
+          $r=Invoke-RestMethod $env:RUSTYSEARCH_UPDATES
+          $a=$r.assets | ? name -like '*.zip' | select -First 1
+          "RESULT asset: $($a.name) $($a.size) $($a.digest)"
+          @{tag_name='v99.0.0';assets=@(@{name='RustySearchSetup.exe';browser_download_url=$a.browser_download_url;digest=$a.digest})} | ConvertTo-Json -Depth 4 | Set-Content site/latest.json
+          $s=Start-Process python -PassThru -ArgumentList '-m','http.server','9335','--bind','127.0.0.1','--directory','site'
+          $env:RUSTYSEARCH_UPDATES='http://127.0.0.1:9335/latest.json'
+          $b=Start-Process app/rustysearch.exe -PassThru -RedirectStandardError dl.txt; sleep 45; $b.Kill(); $b.WaitForExit(); $s.Kill()
+          "RESULT download: " + ((Get-ChildItem data/update | % { "$($_.Name) $($_.Length)" }) -join ', ') + ' ' + ((Get-Content dl.txt | Select-String 'update') -join ' | ')
