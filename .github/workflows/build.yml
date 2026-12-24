@@ -6,30 +6,6 @@ permissions:
   contents: read
   actions: read
 jobs:
-  old:
-    runs-on: windows-2022
-    timeout-minutes: 10
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: new, run-id: 51644399572, github-token: '${{ github.token }}' }
-      - shell: pwsh
-        run: |
-          $env:RUSTYSEARCH_DATA = Join-Path $env:RUNNER_TEMP data
-          $null = mkdir $env:RUSTYSEARCH_DATA
-          Set-Content "$env:RUSTYSEARCH_DATA/settings.json" '{"welcomed":true}'
-          $env:RUST_LOG = 'info'
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
-          foreach ($i in 1..2) {
-            "== start $i"
-            $p = Start-Process new/rustysearch.exe -PassThru -ArgumentList 'https://www.youtube.com/' -RedirectStandardError log.txt
-            node exp/targets.mjs
-            Stop-Process $p; Start-Sleep 3
-            Get-Content log.txt
-          }
-
   windows:
     name: WebView2 build
     runs-on: windows-2022
@@ -66,7 +42,10 @@ jobs:
           foreach ($i in 1..2) {
             "== start $i"
             $p = Start-Process new/rustysearch.exe -PassThru -ArgumentList 'https://www.youtube.com/' -RedirectStandardError log.txt
+            $null = $p.Handle
             node exp/targets.mjs
-            Stop-Process $p; Start-Sleep 3
+            "exited: $($p.HasExited) code: $($p.ExitCode)"
+            Stop-Process $p -ErrorAction SilentlyContinue; Start-Sleep 3
             Get-Content log.txt
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object Message
           }

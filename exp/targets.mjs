@@ -8,7 +8,7 @@ async function ask(url, expression) {
   const answer = await Promise.race([new Promise((done) => { s.onmessage = ({ data }) => done(data); }), sleep(5000).then(() => "no answer in 5 s")]);
   s.close(); return answer.slice(0, 600);
 }
-while (Date.now() - t0 < 40000) {
+while (Date.now() - t0 < 15000) {
   try {
     const list = await (await fetch(base + "/json")).json();
     const now = list.map((t) => `${t.type} ${t.url.slice(0, 90)}`).sort().join(" ; ");

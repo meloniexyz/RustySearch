@@ -517,6 +517,7 @@ impl Inner {
     /// in YouTube's videos. Only a page of its own can tell when it is ready, so this opens one that
     /// nobody sees.
     fn prepare_blocker(self: &Rc<Self>, blocker: Option<ICoreWebView2BrowserExtension>) {
+        eprintln!("TRACE prepare");
         let (Some(blocker), Some(environment)) = (blocker, self.environment.borrow().clone())
         else {
             return self.blocker_loaded(None);
@@ -526,9 +527,11 @@ impl Inner {
         let finish: Rc<dyn Fn(Result<()>)> = {
             let (inner, blocker, page) = (self.clone(), blocker.clone(), page.clone());
             Rc::new(move |result| {
+        eprintln!("TRACE finish {result:?}");
                 report("wait for the ad blocker", result);
                 if let Some(page) = page.take() {
                     report("close its page", unsafe { page.Close() });
+        eprintln!("TRACE closed");
                 }
                 inner.blocker_loaded(Some(blocker.clone()));
             })
@@ -536,6 +539,7 @@ impl Inner {
         let next = finish.clone();
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |result, controller| {
+                eprintln!("TRACE controller {result:?} {}", controller.is_some());
                 let asked = result.and_then(|()| unsafe {
                     let controller = controller.ok_or_else(windows::core::Error::empty)?;
                     page.set(Some(controller.clone()));
@@ -549,6 +553,7 @@ impl Inner {
             },
         ));
         let result = unsafe { environment.CreateCoreWebView2Controller(self.window, &handler) };
+        eprintln!("TRACE asked for a controller {result:?}");
         if result.is_err() {
             finish(result);
         }
@@ -560,6 +565,7 @@ impl Inner {
     }
 
     fn blocker_loaded(self: &Rc<Self>, blocker: Option<ICoreWebView2BrowserExtension>) {
+        eprintln!("TRACE loaded");
         let before = self.blocker.replace(Blocker::Loaded(blocker));
         let inner = self.clone();
         self.apply_blocker(Some(Box::new(move || {
@@ -884,7 +890,9 @@ fn ask_blocker(
     next: Rc<dyn Fn(Result<()>)>,
 ) -> Result<()> {
     let id = text(|value| unsafe { blocker.Id(value) })?;
+        eprintln!("TRACE id {id}");
     let handler = NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
+        eprintln!("TRACE navigated");
         let answer = next.clone();
         let handler =
             CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _| {
