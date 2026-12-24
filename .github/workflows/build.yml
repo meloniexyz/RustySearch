@@ -6,14 +6,9 @@ permissions:
   contents: read
   actions: read
 jobs:
-  measure:
+  old:
     runs-on: windows-2022
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        page: [yt, yts]
-        round: [1, 2, 3, 4]
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -22,54 +17,56 @@ jobs:
         with: { name: webview2-program, path: new, run-id: 51644399572, github-token: '${{ github.token }}' }
       - shell: pwsh
         run: |
-          gh release download --repo brave/brave-browser --pattern BraveBrowserStandaloneSilentSetup.exe
-          Start-Process .\BraveBrowserStandaloneSilentSetup.exe -Wait
-          $brave = Get-ChildItem "$env:ProgramFiles\BraveSoftware","$env:LOCALAPPDATA\BraveSoftware" -Recurse -Filter brave.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          Start-Process python -ArgumentList '-m','http.server','9334','--bind','127.0.0.1','--directory','exp' -WindowStyle Hidden
-          $page = '${{ matrix.page }}'
-          $url = @{ video = 'http://127.0.0.1:9334/loop.html'; verge = 'https://www.theverge.com/'; yt = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'; yts = 'https://www.youtube.com/results?search_query=lofi' }[$page]
-          $r = (Get-ChildItem new -Recurse -Filter rustysearch.exe).FullName
-          $auto = '--autoplay-policy=no-user-gesture-required'
-          $n = 'rustysearch','msedgewebview2'
-          function B { ./exp/measure.ps1 -Label "$page brave" -Exe $brave.FullName -Arguments '--no-first-run','--no-default-browser-check',$auto,$url -Names brave -Settle 40 }
-          function M($l, $f) { ./exp/measure.ps1 -Label "$page $l" -Exe $r -Arguments $url -Flags "$auto $f" -Names $n -Settle 40 }
-          # The first start of each is not measured: it sets up the profile.
-          $null = ./exp/measure.ps1 -Label x -Exe $brave.FullName -Arguments '--no-first-run',$url -Names brave -Settle 15 -Window 1
-          $null = ./exp/measure.ps1 -Label x -Exe $r -Arguments $url -Names $n -Settle 10 -Window 1
-          $all = @(
-            { B },
-            { M 'plain' '' },
-            { M 'semi8' '--js-flags=--max-semi-space-size=8' },
-            { M 'semi4' '--js-flags=--max-semi-space-size=4' },
-            { M 'semi2' '--js-flags=--max-semi-space-size=2' },
-            { M 'size' '--js-flags=--optimize-for-size' })
-          # A different order each round, so that no setting always goes first.
-          $all | Get-Random -Shuffle | ForEach-Object { & $_ }
+          $env:RUSTYSEARCH_DATA = Join-Path $env:RUNNER_TEMP data
+          $null = mkdir $env:RUSTYSEARCH_DATA
+          Set-Content "$env:RUSTYSEARCH_DATA/settings.json" '{"welcomed":true}'
+          $env:RUST_LOG = 'info'
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+          foreach ($i in 1..2) {
+            "== start $i"
+            $p = Start-Process new/rustysearch.exe -PassThru -ArgumentList 'https://www.youtube.com/' -RedirectStandardError log.txt
+            node exp/targets.mjs
+            Stop-Process $p; Start-Sleep 3
+            Get-Content log.txt
+          }
 
-  speed:
+  windows:
+    name: WebView2 build
     runs-on: windows-2022
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        flag: ['--max-semi-space-size=8', '--max-semi-space-size=4', '--max-semi-space-size=2', '--optimize-for-size']
-        round: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release
+      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webview2-program
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
+
+  new:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: new, run-id: 51644399572, github-token: '${{ github.token }}' }
+        with: { name: webview2-program, path: new }
       - shell: pwsh
         run: |
-          $r = (Get-ChildItem new -Recurse -Filter rustysearch.exe).FullName
-          foreach ($i in 1..3) {
-            foreach ($f in '', '${{ matrix.flag }}') {
-              $env:RUSTYSEARCH_DATA = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
-              $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333" + $(if ($f) { " --js-flags=$f" })
-              $p = Start-Process $r -PassThru -ArgumentList 'https://browserbench.org/Speedometer3.1/?startAutomatically=true&iterationCount=5'
-              $s = node exp/score.mjs
-              "RESULT speed | $f | $s"
-              Stop-Process $p; Start-Sleep 3
-            }
+          $env:RUSTYSEARCH_DATA = Join-Path $env:RUNNER_TEMP data
+          $null = mkdir $env:RUSTYSEARCH_DATA
+          Set-Content "$env:RUSTYSEARCH_DATA/settings.json" '{"welcomed":true}'
+          $env:RUST_LOG = 'info'
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+          foreach ($i in 1..2) {
+            "== start $i"
+            $p = Start-Process new/rustysearch.exe -PassThru -ArgumentList 'https://www.youtube.com/' -RedirectStandardError log.txt
+            node exp/targets.mjs
+            Stop-Process $p; Start-Sleep 3
+            Get-Content log.txt
           }
