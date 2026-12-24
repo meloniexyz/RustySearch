@@ -49,7 +49,7 @@ Wait-Until 'RustySearch opens after installing' 180 { Get-Window rustysearch }
 Assert-Exit 'the installer' $setup
 Start-Sleep 5
 Save-Screen '3-first-start'
-foreach ($path in @("$app\rustysearch.exe", "$app\servo\rustysearch-servo.exe") + $links) {
+foreach ($path in @("$app\rustysearch.exe", "$app\servo\rustysearch-servo.exe", "$app\ublock\manifest.json") + $links) {
     if (-not (Test-Path $path)) { throw "$path is missing" }
 }
 

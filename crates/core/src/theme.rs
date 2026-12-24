@@ -10,8 +10,8 @@ use crate::store::{Accent, Theme};
 pub struct Palette {
     /// Behind the page and the toolbar.
     pub background: Color32,
-    /// The sidebar.
-    pub sidebar: Color32,
+    /// Behind the tabs.
+    pub strip: Color32,
     /// Cards, fields and the selected tab.
     pub surface: Color32,
     pub hover: Color32,
@@ -37,7 +37,7 @@ impl Palette {
         match theme {
             Theme::Dark => Self {
                 background: rgb(12, 12, 12),
-                sidebar: rgb(8, 8, 8),
+                strip: rgb(24, 24, 24),
                 surface: rgb(24, 24, 24),
                 hover: rgb(34, 34, 34),
                 control: rgb(40, 40, 40),
@@ -48,7 +48,7 @@ impl Palette {
             },
             Theme::Light => Self {
                 background: rgb(235, 235, 235),
-                sidebar: rgb(240, 240, 240),
+                strip: rgb(212, 212, 212),
                 surface: rgb(225, 225, 225),
                 hover: rgb(214, 214, 214),
                 control: rgb(206, 206, 206),

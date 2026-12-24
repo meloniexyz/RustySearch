@@ -1,0 +1,99 @@
+# Checks the window without a title bar: dragging, the window buttons, and closing.
+param(
+    [Parameter(Mandatory)][string]$Program,
+    [Parameter(Mandatory)][string]$Output
+)
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force $Output | Out-Null
+$Output = (Resolve-Path $Output).Path
+$env:RUSTYSEARCH_DATA = Join-Path $Output 'data'
+New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
+Set-Content "$env:RUSTYSEARCH_DATA\settings.json" '{"welcomed":true}'
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Win {
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int width, int height, bool paint);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w, ref Point p);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w, out Rect r);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, int message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int how);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
+    public static int Hit(IntPtr w, int x, int y) {
+        return (int)SendMessage(w, 0x84, IntPtr.Zero, (IntPtr)((y << 16) | (x & 0xffff)));
+    }
+}
+'@
+$null = [Win]::SetProcessDPIAware()
+
+function Assert($What, $Actual, $Expected) {
+    if ($Actual -ne $Expected) { throw "$What is $Actual, not $Expected" }
+    "$What is $Actual"
+}
+function Save-Screen($Name) {
+    $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = New-Object Drawing.Bitmap $area.Width, $area.Height
+    [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+    $image.Save("$Output\$Name.png")
+}
+function Click($X, $Y) {
+    $null = [Win]::SetCursorPos($X, $Y)
+    Start-Sleep -Milliseconds 300
+    [Win]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 80
+    [Win]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep 1
+}
+
+$browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log.txt"
+$null = $browser.Handle
+try {
+    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowHandle -eq 0; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
+    $window = $browser.MainWindowHandle
+    $null = [Win]::MoveWindow($window, 60, 60, 900, 600, $true)
+    $null = [Win]::SetForegroundWindow($window)
+    Start-Sleep 1
+    Save-Screen 'window'
+
+    $outer = New-Object Win+Rect; $null = [Win]::GetWindowRect($window, [ref]$outer)
+    $inner = New-Object Win+Rect; $null = [Win]::GetClientRect($window, [ref]$inner)
+    $corner = New-Object Win+Point; $null = [Win]::ClientToScreen($window, [ref]$corner)
+    $right = $corner.X + $inner.Right
+    Assert 'Space above the tabs' ($corner.Y - $outer.Top) 0
+    Assert 'The strip next to the tabs' ([Win]::Hit($window, $right - 200, $corner.Y + 20)) 2
+    Assert 'A tab' ([Win]::Hit($window, $corner.X + 60, $corner.Y + 20)) 1
+    Assert 'The top edge' ([Win]::Hit($window, $right - 200, $corner.Y + 1)) 12
+
+    # Maximise with the button, and go back with a double-click on the strip.
+    Click ($right - 69) ($corner.Y + 20)
+    Assert 'Maximised' ([Win]::IsZoomed($window)) $true
+    $corner = New-Object Win+Point; $null = [Win]::ClientToScreen($window, [ref]$corner)
+    Assert 'Top of the maximised window' $corner.Y 0
+    Save-Screen 'maximised'
+    $null = [Win]::SendMessage($window, 0xA3, [IntPtr]2, [IntPtr]((20 -shl 16) -bor 700))
+    Start-Sleep 1
+    Assert 'Maximised' ([Win]::IsZoomed($window)) $false
+
+    Click ($right - 115) ($outer.Top + 20)
+    Assert 'Minimised' ([Win]::IsIconic($window)) $true
+    $null = [Win]::ShowWindow($window, 9)
+    Start-Sleep 1
+    Click ($right - 23) ($outer.Top + 20)
+    if (-not $browser.WaitForExit(10000)) { throw 'the close button did not close RustySearch' }
+    Assert 'Exit code' $browser.ExitCode 0
+}
+finally {
+    if (-not $browser.HasExited) { $browser.Kill() }
+    Get-Content "$Output\log.txt"
+    Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
+}

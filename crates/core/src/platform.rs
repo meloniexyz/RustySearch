@@ -2,18 +2,33 @@
 
 pub use imp::*;
 
+use crate::engine::PageRect;
+
 /// Window class, used to find a running RustySearch window.
 pub const WINDOW_CLASS: &str = "RustySearchWindow";
 
+/// The strip at the top of the window that stands in for a title bar, in physical pixels.
+#[derive(Default)]
+pub struct TitleBar {
+    pub height: i32,
+    /// Places with something to click. The rest of the strip moves the window.
+    pub controls: Vec<PageRect>,
+}
+
 #[cfg(windows)]
 mod imp {
+    use std::cell::RefCell;
     use std::collections::HashSet;
     use std::io;
     use std::ptr;
 
+    use super::TitleBar;
+
     use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0,
+        CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, WAIT_ABANDONED,
+        WAIT_OBJECT_0, WPARAM,
     };
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
@@ -28,9 +43,13 @@ mod imp {
         CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex,
         WaitForSingleObject,
     };
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE, SetForegroundWindow,
-        ShowWindow,
+        FindWindowW, GWL_STYLE, GetWindowLongPtrW, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed,
+        MB_ICONERROR, MB_OK, MessageBoxW, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
+        SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetForegroundWindow, SetWindowPos, ShowWindow, WM_NCCALCSIZE, WM_NCHITTEST, WS_THICKFRAME,
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
@@ -169,6 +188,102 @@ mod imp {
         }
     }
 
+    thread_local! {
+        static TITLE_BAR: RefCell<TitleBar> = RefCell::default();
+    }
+
+    /// Gives the area of the title bar to the window's own content. The borders and the shadow
+    /// stay, and so does everything Windows does when a title bar is dragged or double-clicked.
+    pub fn remove_title_bar(window: &winit::window::Window) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let window = HWND(handle.hwnd.get() as *mut _);
+        unsafe {
+            if SetWindowSubclass(window, Some(title_bar_proc), 1, 0).as_bool() {
+                let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                let _ = SetWindowPos(window, None, 0, 0, 0, 0, keep | SWP_FRAMECHANGED);
+            }
+        }
+    }
+
+    pub fn set_title_bar(title_bar: TitleBar) {
+        TITLE_BAR.set(title_bar);
+    }
+
+    unsafe extern "system" fn title_bar_proc(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        unsafe {
+            // Full screen takes the border away, and then there is no title bar to replace.
+            let framed = GetWindowLongPtrW(window, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+            match message {
+                WM_NCCALCSIZE if framed && wparam.0 != 0 => {
+                    let area = &raw mut (*(lparam.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+                    let top = (*area).top;
+                    let result = DefSubclassProc(window, message, wparam, lparam);
+                    (*area).top = top;
+                    // A maximised window reaches past the edges of the screen by its border.
+                    if IsZoomed(window).as_bool() {
+                        (*area).top += border(window);
+                    }
+                    result
+                }
+                WM_NCHITTEST if framed => {
+                    let result = DefSubclassProc(window, message, wparam, lparam);
+                    if result.0 != HTCLIENT as isize {
+                        return result;
+                    }
+                    let mut point = POINT {
+                        x: i32::from(lparam.0 as i16),
+                        y: i32::from((lparam.0 >> 16) as i16),
+                    };
+                    let _ = ScreenToClient(window, &mut point);
+                    LRESULT(hit(window, point) as isize)
+                }
+                _ => DefSubclassProc(window, message, wparam, lparam),
+            }
+        }
+    }
+
+    /// What lies under a point in the window's content.
+    fn hit(window: HWND, point: POINT) -> u32 {
+        let maximized = unsafe { IsZoomed(window).as_bool() };
+        // Windows resizes at the other edges by itself, a little outside the window.
+        if !maximized && point.y < border(window) / 2 {
+            return HTTOP;
+        }
+        TITLE_BAR.with_borrow(|title_bar| {
+            let on_control = title_bar.controls.iter().any(|rect| {
+                (rect.x..rect.x + rect.width).contains(&point.x)
+                    && (rect.y..rect.y + rect.height).contains(&point.y)
+            });
+            if point.y < title_bar.height && !on_control {
+                HTCAPTION
+            } else {
+                HTCLIENT
+            }
+        })
+    }
+
+    /// How thick the invisible resize border is.
+    fn border(window: HWND) -> i32 {
+        unsafe {
+            let dpi = GetDpiForWindow(window);
+            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+        }
+    }
+
     pub fn alert(message: &str) {
         unsafe {
             MessageBoxW(
@@ -185,6 +300,12 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use std::io;
+
+    use super::TitleBar;
+
+    pub fn remove_title_bar(_window: &winit::window::Window) {}
+
+    pub fn set_title_bar(_title_bar: TitleBar) {}
 
     pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
         Ok(data.to_vec())

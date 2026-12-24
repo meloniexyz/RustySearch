@@ -24,6 +24,13 @@ impl EngineKind {
         }
     }
 
+    pub fn blocking_note(self) -> &'static str {
+        match self {
+            Self::WebView2 => "Uses uBlock Origin Lite, on YouTube too.",
+            Self::Servo => "Uses a short built-in list.",
+        }
+    }
+
     pub fn other(self) -> Self {
         match self {
             Self::WebView2 => Self::Servo,
@@ -55,7 +62,7 @@ pub enum Shortcut {
     Back,
     Forward,
     ToggleBookmark,
-    ToggleSidebar,
+    ToggleBookmarks,
     ToggleFullscreen,
     Settings,
 }
@@ -73,7 +80,7 @@ impl Shortcut {
             ("L", true, false, false) | ("D", false, false, true) => Self::FocusAddress,
             ("R", true, _, false) | ("F5", _, _, false) => Self::Reload,
             ("D", true, false, false) => Self::ToggleBookmark,
-            ("B", true, false, false) => Self::ToggleSidebar,
+            ("B", true, false, false) => Self::ToggleBookmarks,
             (",", true, false, false) => Self::Settings,
             ("Left", false, false, true) => Self::Back,
             ("Right", false, false, true) => Self::Forward,

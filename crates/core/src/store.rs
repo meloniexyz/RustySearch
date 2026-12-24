@@ -92,7 +92,7 @@ pub struct Settings {
     /// Minutes before a background tab is put to sleep. Zero means never.
     pub sleep_after: u32,
     pub restore_tabs: bool,
-    pub sidebar: bool,
+    pub bookmarks_sidebar: bool,
     /// Whether the setup has been finished or skipped.
     pub welcomed: bool,
 }
@@ -107,7 +107,7 @@ impl Default for Settings {
             block_ads: true,
             sleep_after: 15,
             restore_tabs: true,
-            sidebar: true,
+            bookmarks_sidebar: false,
             welcomed: false,
         }
     }

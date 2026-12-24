@@ -10,7 +10,7 @@ use crate::engine::EngineKind;
 use crate::import::Source;
 use crate::store::{Accent, SearchEngine, Settings, Theme};
 use crate::theme::Palette;
-use crate::ui::{Action, View, choice, setting};
+use crate::ui::{Action, TAB_STRIP_HEIGHT, View, choice, setting};
 
 /// The state of the setup while it is open.
 pub struct Welcome {
@@ -56,7 +56,7 @@ pub fn show(
     glow(ui, area, palette);
 
     let width = (area.width() - 48.0).clamp(200.0, 620.0);
-    let height = (area.height() - 32.0).min(620.0);
+    let height = (area.height() - 2.0 * TAB_STRIP_HEIGHT).min(620.0);
     let inside = Rect::from_center_size(area.center(), vec2(width, height));
     let mut changed = view.settings.clone();
     ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
@@ -290,10 +290,10 @@ fn look(ui: &mut Ui, settings: &mut Settings, palette: Palette) {
         setting(
             ui,
             palette,
-            "Sidebar",
-            "Shows your tabs and bookmarks. Ctrl+B hides it.",
+            "Bookmarks sidebar",
+            "Shows your bookmarks next to the page. Ctrl+B does the same.",
             |ui| {
-                ui.checkbox(&mut settings.sidebar, "");
+                ui.checkbox(&mut settings.bookmarks_sidebar, "");
             },
         );
     });
@@ -342,7 +342,7 @@ fn browsing(ui: &mut Ui, view: &View, settings: &mut Settings, palette: Palette)
             ui,
             palette,
             "Block ads and trackers",
-            "Off on YouTube.",
+            settings.default_engine.blocking_note(),
             |ui| {
                 ui.checkbox(&mut settings.block_ads, "");
             },
@@ -464,29 +464,26 @@ fn window_preview(ui: &Ui, rect: Rect, palette: Palette) {
         Rect::from_min_size(rect.min + vec2(x, y), vec2(width, height))
     };
     painter.rect_filled(rect, 6.0, palette.background);
-    let side = rect.width() * 0.28;
-    painter.rect_filled(at(0.0, 0.0, side, rect.height()), 6.0, palette.sidebar);
-    painter.rect_filled(at(6.0, 10.0, side - 12.0, 14.0), 3.0, palette.hover);
-    painter.rect_filled(at(6.0, 12.0, 2.0, 10.0), 1.0, palette.accent);
-    for line in 0..3 {
-        let y = 34.0 + line as f32 * 16.0;
-        painter.rect_filled(at(12.0, y, side - 28.0, 5.0), 2.0, palette.control);
+    painter.rect_filled(at(0.0, 0.0, rect.width(), 18.0), 6.0, palette.strip);
+    painter.rect_filled(at(0.0, 10.0, rect.width(), 8.0), 0.0, palette.strip);
+    let tab = rect.width() * 0.22;
+    painter.rect_filled(at(8.0, 5.0, tab, 13.0), 3.0, palette.background);
+    painter.rect_filled(at(12.0, 5.0, tab - 8.0, 2.0), 1.0, palette.accent);
+    for other in 1..3 {
+        let x = 16.0 + other as f32 * tab;
+        painter.rect_filled(at(x, 9.0, tab - 24.0, 4.0), 2.0, palette.muted);
     }
-    let left = side + 12.0;
-    let wide = rect.width() - left - 12.0;
-    painter.rect_filled(at(left, 10.0, wide, 14.0), 4.0, palette.surface);
+    let wide = rect.width();
+    painter.rect_filled(at(10.0, 24.0, wide - 20.0, 12.0), 4.0, palette.surface);
+    let middle = |share: f32| wide * (1.0 - share) / 2.0;
+    painter.rect_filled(at(middle(0.3), 56.0, wide * 0.3, 8.0), 3.0, palette.text);
     painter.rect_filled(
-        at(left + wide * 0.3, 46.0, wide * 0.4, 8.0),
-        3.0,
-        palette.text,
-    );
-    painter.rect_filled(
-        at(left + wide * 0.15, 66.0, wide * 0.7, 14.0),
+        at(middle(0.5), 74.0, wide * 0.5, 14.0),
         4.0,
         palette.surface,
     );
     painter.rect_filled(
-        at(left + wide * 0.4, 92.0, wide * 0.2, 10.0),
+        at(middle(0.16), 98.0, wide * 0.16, 10.0),
         4.0,
         palette.accent,
     );
