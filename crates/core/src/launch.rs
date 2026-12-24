@@ -41,6 +41,19 @@ impl Args {
         }
         parsed
     }
+
+    fn to_list(&self, engine: EngineKind) -> Vec<&str> {
+        let engine = match engine {
+            EngineKind::Servo => "servo",
+            EngineKind::WebView2 => "webview2",
+        };
+        let mut list = vec!["--engine", engine];
+        list.extend(self.switched.then_some("--switched"));
+        list.extend(self.installed.then_some("--installed"));
+        list.extend(self.tabs.then_some("--tabs"));
+        list.extend(self.url.as_deref());
+        list
+    }
 }
 
 /// The program that runs `engine`, if it is installed.
@@ -64,22 +77,14 @@ pub fn program(engine: EngineKind) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-pub fn start(engine: EngineKind, switched: bool, url: Option<&str>) -> io::Result<()> {
+/// Starts the program that runs `engine`, and passes `args` on to it.
+pub fn start(engine: EngineKind, args: &Args) -> io::Result<()> {
     let program = program(engine)
         .ok_or_else(|| io::Error::other(format!("{} is not installed", engine.name())))?;
-    let mut command = Command::new(program);
-    command.args([
-        "--engine",
-        match engine {
-            EngineKind::Servo => "servo",
-            EngineKind::WebView2 => "webview2",
-        },
-    ]);
-    if switched {
-        command.arg("--switched");
-    }
-    command.args(url);
-    command.spawn().map(drop)
+    Command::new(program)
+        .args(args.to_list(engine))
+        .spawn()
+        .map(drop)
 }
 
 #[cfg(test)]
@@ -88,16 +93,15 @@ mod tests {
 
     #[test]
     fn parses_what_start_sends() {
-        let args = ["--engine", "servo", "--switched", "https://example.com"].map(String::from);
-        assert_eq!(
-            Args::parse(args),
-            Args {
-                engine: Some(EngineKind::Servo),
-                switched: true,
-                url: Some("https://example.com".into()),
-                ..Args::default()
-            }
-        );
+        let args = Args {
+            engine: Some(EngineKind::Servo),
+            switched: true,
+            installed: true,
+            tabs: true,
+            url: Some("https://example.com".into()),
+        };
+        let list = args.to_list(EngineKind::Servo);
+        assert_eq!(Args::parse(list.into_iter().map(String::from)), args);
         assert_eq!(Args::parse([]), Args::default());
     }
 }

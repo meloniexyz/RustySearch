@@ -60,7 +60,7 @@ pub fn run(kind: EngineKind, make: MakeParts) {
     // Started directly, but the user prefers the other engine: let that program run instead.
     let wanted = store.settings().default_engine;
     if args.engine.is_none() && wanted != kind && launch::program(wanted).is_some() {
-        match launch::start(wanted, false, args.url.as_deref()) {
+        match launch::start(wanted, &args) {
             Ok(()) => return,
             Err(error) => log::error!("could not start {}: {error}", wanted.name()),
         }
@@ -107,10 +107,14 @@ pub fn run(kind: EngineKind, make: MakeParts) {
     {
         log::error!("could not start the update: {error}");
     }
-    if let Some(next) = next
-        && let Err(error) = launch::start(next, true, None)
-    {
-        platform::alert(&format!("Could not start {}.\n\n{error}", next.name()));
+    if let Some(next) = next {
+        let args = Args {
+            switched: true,
+            ..Args::default()
+        };
+        if let Err(error) = launch::start(next, &args) {
+            platform::alert(&format!("Could not start {}.\n\n{error}", next.name()));
+        }
     }
 }
 

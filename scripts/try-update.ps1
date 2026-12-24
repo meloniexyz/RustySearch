@@ -35,7 +35,7 @@ function Wait-Until($What, $Seconds, [scriptblock]$Check) {
     Get-Content "$Output\log*.txt" | Out-Host
     throw "waited $Seconds seconds, but not: $What"
 }
-function Get-Browser { Get-Process rustysearch -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
+function Get-Browser($Name = 'rustysearch') { Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
 function Test-Installing {
     $mutex = $null
     $found = [Threading.Mutex]::TryOpenExisting('Local\RustySearch.Setup', [ref]$mutex)
@@ -109,10 +109,21 @@ try {
     Wait-Until 'RustySearch opens when it can' 120 { Get-Browser }
     Wait-Until 'The installer ends' 30 { -not (Test-Installing) }
 
-    # The button in RustySearch asks for its tabs back.
-    $setup = Start-Process $Installer -PassThru -Wait -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/OPEN=1', '/TABS=1'
-    Wait-Until 'RustySearch opens with its tabs' 30 { (Get-CimInstance Win32_Process -Filter "Name='rustysearch.exe'").CommandLine -like '*--installed --tabs*' }
-    if ($setup.ExitCode -ne 0) { throw "the installer ended with $($setup.ExitCode)" }
+    # The button in RustySearch asks for its tabs back, which also has to reach the other engine.
+    foreach ($name in 'rustysearch', 'rustysearch-servo') {
+        Get-Process rustysearch* | Stop-Process -Force -PassThru | Wait-Process
+        $engine = if ($name -eq 'rustysearch') { 'webview2' } else { 'servo' }
+        [IO.File]::WriteAllText("$env:RUSTYSEARCH_DATA\settings.json", "{`"default_engine`":`"$engine`",`"welcomed`":true}")
+        # Not -Wait, which would also wait for the RustySearch that it opens.
+        $setup = Start-Process $Installer -PassThru -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/OPEN=1', '/TABS=1'
+        $null = $setup.Handle
+        if (-not $setup.WaitForExit(120000)) { throw 'the installer did not end' }
+        if ($setup.ExitCode -ne 0) { throw "the installer ended with $($setup.ExitCode)" }
+        Wait-Until "$name opens with its tabs" 60 {
+            (Get-Browser $name) -and (Get-CimInstance Win32_Process -Filter "Name='$name.exe'").CommandLine -like '*--installed --tabs*'
+        }
+    }
+    Save-Screen 'update-3-servo'
 }
 finally {
     Stop-Process $server -ErrorAction SilentlyContinue
