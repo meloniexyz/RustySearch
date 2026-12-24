@@ -6,16 +6,17 @@ permissions:
   contents: read
   actions: read
 jobs:
-  tabs:
-    env: { ROUND: '${{ matrix.round }}' }
+  shots:
     runs-on: windows-2022
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix: { round: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: new, run-id: 51651131774, github-token: '${{ github.token }}' }
+        with: { name: installer-test, path: it, run-id: 51651166943, github-token: '${{ github.token }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: webview2-test, path: it/wv, run-id: 51651166943, github-token: '${{ github.token }}' }
       - shell: pwsh
-        run: ./scripts/try-tabs.ps1 -Program new/rustysearch.exe -Output try/tabs
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem it -Recurse -Filter *.png) {
+            $i=[Drawing.Image]::FromFile($f.FullName); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
+            "SHOT $($f.BaseName) " + [Convert]::ToBase64String($m.ToArray())
+          }
