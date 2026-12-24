@@ -93,6 +93,7 @@ pub struct Settings {
     pub sleep_after: u32,
     pub restore_tabs: bool,
     pub bookmarks_sidebar: bool,
+    pub auto_update: bool,
     /// Whether the setup has been finished or skipped.
     pub welcomed: bool,
 }
@@ -108,6 +109,7 @@ impl Default for Settings {
             sleep_after: 15,
             restore_tabs: true,
             bookmarks_sidebar: false,
+            auto_update: true,
             welcomed: false,
         }
     }

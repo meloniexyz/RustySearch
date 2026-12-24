@@ -15,6 +15,7 @@ use crate::omnibox;
 use crate::store::{Bookmark, SearchEngine, Settings, Theme};
 use crate::tabs::{Tab, Tabs};
 use crate::theme::Palette;
+use crate::update::{Status, Version};
 use crate::welcome::{self, Welcome};
 
 const SIDEBAR_WIDTH: f32 = 236.0;
@@ -57,6 +58,8 @@ pub enum Action {
     Minimize,
     ToggleMaximize,
     CloseWindow,
+    CheckForUpdates,
+    InstallUpdate,
 }
 
 /// What the interface needs to know to draw itself.
@@ -71,6 +74,8 @@ pub struct View<'a> {
     pub maximized: bool,
     pub leaving: Option<&'a str>,
     pub notice: Option<&'a str>,
+    /// Not set in a copy that cannot update itself.
+    pub update: Option<&'a Status>,
     pub memory: Option<u64>,
 }
 
@@ -594,6 +599,17 @@ fn toolbar(
             if icon_button(ui, palette, Icon::Gear, "Settings", true).clicked() {
                 actions.push(Action::ShowSettings(!view.settings_open));
             }
+            if let Some(Status::Ready(installer)) = view.update {
+                let button = egui::Button::new(RichText::new("Update").color(palette.on_accent))
+                    .fill(palette.accent);
+                let note = format!(
+                    "Version {} is ready. Restarts RustySearch with your tabs.",
+                    installer.version
+                );
+                if ui.add(button).on_hover_text(note).clicked() {
+                    actions.push(Action::InstallUpdate);
+                }
+            }
             let saved = view
                 .bookmarks
                 .iter()
@@ -852,6 +868,7 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                         );
                     }
                 });
+                card(ui, palette, "Updates", |ui| updates(ui, view, palette, &mut changed, actions));
                 ui.add_space(24.0);
             });
         });
@@ -859,6 +876,47 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
     if changed != *view.settings {
         actions.push(Action::Change(changed));
     }
+}
+
+fn updates(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    changed: &mut Settings,
+    actions: &mut Vec<Action>,
+) {
+    let title = format!("Version {}", Version::current());
+    let Some(status) = view.update else {
+        let note = "Only an installed copy of RustySearch updates itself.";
+        return setting(ui, palette, &title, note, |_| {});
+    };
+    let note = match status {
+        Status::NotChecked => String::new(),
+        Status::Checking => "Looking for a newer version…".into(),
+        Status::Downloading(version) => format!("Downloading version {version}…"),
+        Status::UpToDate => "This is the newest version.".into(),
+        Status::Failed => "Could not get updates. RustySearch tries again later.".into(),
+        Status::Ready(installer) => {
+            format!("Version {} is ready to install.", installer.version)
+        }
+    };
+    setting(ui, palette, &title, &note, |ui| {
+        if let Status::Ready(_) = status {
+            if ui.button("Restart and update").clicked() {
+                actions.push(Action::InstallUpdate);
+            }
+        } else {
+            let busy = matches!(status, Status::Checking | Status::Downloading(_));
+            let button = egui::Button::new("Check now");
+            if ui.add_enabled(!busy, button).clicked() {
+                actions.push(Action::CheckForUpdates);
+            }
+        }
+    });
+    let note = "Downloads new versions in the background, and installs them when you close RustySearch.";
+    setting(ui, palette, "Update automatically", note, |ui| {
+        ui.checkbox(&mut changed.auto_update, "");
+    });
 }
 
 fn card(ui: &mut Ui, palette: Palette, title: &str, content: impl FnOnce(&mut Ui)) {

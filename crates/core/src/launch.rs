@@ -12,6 +12,10 @@ pub struct Args {
     pub engine: Option<EngineKind>,
     /// Set when the other engine's program started this one to take over.
     pub switched: bool,
+    /// Set when the installer started this program, which it does just before it ends.
+    pub installed: bool,
+    /// Set to bring the tabs back whatever the settings say.
+    pub tabs: bool,
     pub url: Option<String>,
 }
 
@@ -29,6 +33,8 @@ impl Args {
                     }
                 }
                 "--switched" => parsed.switched = true,
+                "--installed" => parsed.installed = true,
+                "--tabs" => parsed.tabs = true,
                 _ if arg.starts_with("--") => log::warn!("unknown option {arg}"),
                 _ => parsed.url = Some(arg),
             }
@@ -89,6 +95,7 @@ mod tests {
                 engine: Some(EngineKind::Servo),
                 switched: true,
                 url: Some("https://example.com".into()),
+                ..Args::default()
             }
         );
         assert_eq!(Args::parse([]), Args::default());
