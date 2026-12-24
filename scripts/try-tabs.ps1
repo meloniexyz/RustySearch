@@ -24,13 +24,6 @@ function Wait-Until($What, [scriptblock]$Check) {
         if (& $Check) { return "$What" }
         Start-Sleep -Milliseconds 200
     }
-    Get-Pages | ForEach-Object { "left: $($_.url) | $($_.title)" } | Out-Host
-    Add-Type -AssemblyName System.Drawing
-    $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $image = New-Object Drawing.Bitmap $area.Width, $area.Height
-    [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
-    $m = New-Object IO.MemoryStream; $image.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
-    "SHOT tabs$env:ROUND " + [Convert]::ToBase64String($m.ToArray()) | Out-Host
     throw "timed out: $What"
 }
 function Send($Keys, $Wait) {
@@ -58,7 +51,13 @@ try {
         Send 'https://www.youtube.com/{ENTER}' $wait
         Send '^w' 300
     }
-    Wait-Until 'the quickly closed tabs are gone' { (Get-Pages).Count -eq 1 }
+    # Windows can lose a key while a new page takes the focus, so press again for a tab that is left.
+    # A page that outlived its tab would still be here after the first tab is closed.
+    Wait-Until 'the quickly closed tabs are gone' {
+        $pages = Get-Pages
+        if ($pages.Count -gt 1) { Send '^w' 1000 }
+        $pages.Count -eq 1 -and $pages[0].url -eq 'https://example.com/'
+    }
 
     node "$PSScriptRoot\crash-page.mjs" 9333
     Start-Sleep 3
