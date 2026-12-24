@@ -24,6 +24,13 @@ function Wait-Until($What, [scriptblock]$Check) {
         if (& $Check) { return "$What" }
         Start-Sleep -Milliseconds 200
     }
+    Get-Pages | ForEach-Object { "left: $($_.url) | $($_.title)" } | Out-Host
+    Add-Type -AssemblyName System.Drawing
+    $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = New-Object Drawing.Bitmap $area.Width, $area.Height
+    [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+    $m = New-Object IO.MemoryStream; $image.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+    "SHOT tabs$env:ROUND " + [Convert]::ToBase64String($m.ToArray()) | Out-Host
     throw "timed out: $What"
 }
 function Send($Keys, $Wait) {

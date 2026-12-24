@@ -6,45 +6,16 @@ permissions:
   contents: read
   actions: read
 jobs:
-  windows:
-    name: WebView2 build
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release
-      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
-        shell: pwsh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: webview2-program
-          path: |
-            target/release/rustysearch.exe
-            target/release/ublock
-
-  blocker:
-    needs: windows
-    runs-on: windows-2022
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix: { round: [1, 2, 3, 4] }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: new }
-      - shell: pwsh
-        run: ./scripts/try-blocker.ps1 -Program new/rustysearch.exe -Output try/blocker
   tabs:
-    needs: windows
+    env: { ROUND: '${{ matrix.round }}' }
     runs-on: windows-2022
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      matrix: { round: [1, 2, 3, 4] }
+      matrix: { round: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: new }
+        with: { name: webview2-program, path: new, run-id: 51651131774, github-token: '${{ github.token }}' }
       - shell: pwsh
         run: ./scripts/try-tabs.ps1 -Program new/rustysearch.exe -Output try/tabs
