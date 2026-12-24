@@ -12,6 +12,8 @@ AppName=RustySearch
 AppVersion={#Version}
 VersionInfoVersion={#Version}
 AppPublisher=RustySearch
+; RustySearch looks for this, so that it does not open while its files are being replaced.
+SetupMutex=Local\RustySearch.Setup
 DefaultDirName={localappdata}\Programs\RustySearch
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -56,7 +58,7 @@ Name: "{autoprograms}\RustySearch"; Filename: "{app}\rustysearch.exe"
 Name: "{autodesktop}\RustySearch"; Filename: "{app}\rustysearch.exe"; Check: WantsDesktopIcon
 
 [Run]
-Filename: "{app}\rustysearch.exe"; Flags: nowait; Check: ShouldOpen
+Filename: "{app}\rustysearch.exe"; Parameters: "{code:OpenArguments}"; Flags: nowait; Check: ShouldOpen
 
 [Code]
 const
@@ -73,9 +75,31 @@ begin
   Result := DesktopIcon.Checked;
 end;
 
+{ RustySearch leaves this file when somebody opens it during an update. }
+function OpenRequest: String;
+begin
+  Result := GetEnv('RUSTYSEARCH_DATA');
+  if Result = '' then
+    Result := ExpandConstant('{localappdata}\RustySearch');
+  Result := Result + '\update\open';
+end;
+
 function ShouldOpen: Boolean;
 begin
-  Result := not WizardSilent;
+  Result := not WizardSilent or (ExpandConstant('{param:OPEN|0}') = '1') or FileExists(OpenRequest);
+end;
+
+function InitializeSetup: Boolean;
+begin
+  DeleteFile(OpenRequest);
+  Result := True;
+end;
+
+function OpenArguments(Param: String): String;
+begin
+  Result := '--installed';
+  if ExpandConstant('{param:TABS|0}') = '1' then
+    Result := Result + ' --tabs';
 end;
 
 { Asks a running copy to close, which also saves its tabs. }

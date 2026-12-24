@@ -305,6 +305,8 @@ impl Browser {
         }
 
         let updater = Updater::new(&store, app.waker.clone());
+        let update_check_at = (updater.is_some() && settings.auto_update)
+            .then(|| Instant::now() + FIRST_UPDATE_CHECK);
         let mut browser = Self {
             engine,
             painter,
@@ -323,8 +325,7 @@ impl Browser {
             leaving: None,
             update: None,
             after_update: Then::StayClosed,
-            update_check_at: (updater.is_some() && settings.auto_update)
-                .then(|| Instant::now() + FIRST_UPDATE_CHECK),
+            update_check_at,
             updater,
             other_installed: launch::program(app.kind.other()).is_some(),
             east_asian_font: false,

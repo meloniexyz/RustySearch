@@ -119,15 +119,43 @@ jobs:
       - name: Install, update and uninstall
         shell: pwsh
         run: ./scripts/try-installer.ps1 -Installer dist/RustySearchSetup.exe -Output try
+      - name: Let an installed copy update itself
+        shell: pwsh
+        run: ./scripts/try-update.ps1 -Installer dist/RustySearchSetup.exe -Output try/update
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installer-test
           path: |
-            try/*.png
-            try/*.txt
+            try/**/*.png
+            try/**/*.txt
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: RustySearch-installer
           path: dist/RustySearchSetup.exe
+
+  release:
+    name: Release
+    needs: package
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: RustySearch-installer
+      # Installed copies update to the newest release, so raising the version in Cargo.toml is what
+      # sends them a change.
+      - name: Publish this version, unless it already is
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if gh release view "v$version" --json tagName; then
+            echo "Version $version is already out."
+          else
+            gh release create "v$version" RustySearchSetup.exe --target "$GITHUB_SHA" --title "RustySearch $version" --generate-notes
+          fi

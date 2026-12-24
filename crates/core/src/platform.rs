@@ -47,8 +47,8 @@ mod imp {
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows::Win32::System::Threading::{
-        CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex,
-        WaitForSingleObject,
+        CreateMutexW, OpenMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex,
+        SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -186,8 +186,12 @@ mod imp {
     /// Whether the installer is running. Its script creates this mutex.
     pub fn is_installing() -> bool {
         unsafe {
-            OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\RustySearch.Setup"))
-                .is_ok_and(|mutex| CloseHandle(mutex).is_ok())
+            OpenMutexW(
+                SYNCHRONIZATION_SYNCHRONIZE,
+                false,
+                w!("Local\\RustySearch.Setup"),
+            )
+            .is_ok_and(|mutex| CloseHandle(mutex).is_ok())
         }
     }
 

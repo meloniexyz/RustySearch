@@ -4,9 +4,9 @@
 use std::collections::HashSet;
 
 use egui::{
-    Align, Align2, CentralPanel, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Panel, Rect,
-    Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo, WidgetType, pos2,
-    vec2,
+    Align, Align2, CentralPanel, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin,
+    Panel, Rect, Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo,
+    WidgetType, pos2, vec2,
 };
 
 use crate::engine::{EngineKind, TabId};
@@ -600,7 +600,7 @@ fn toolbar(
                 actions.push(Action::ShowSettings(!view.settings_open));
             }
             if let Some(Status::Ready(installer)) = view.update {
-                let button = egui::Button::new(RichText::new("Update").color(palette.on_accent))
+                let button = egui::Button::new(RichText::new("Update").color(Color32::WHITE))
                     .fill(palette.accent);
                 let note = format!(
                     "Version {} is ready. Restarts RustySearch with your tabs.",
@@ -895,7 +895,7 @@ fn updates(
         Status::Checking => "Looking for a newer version…".into(),
         Status::Downloading(version) => format!("Downloading version {version}…"),
         Status::UpToDate => "This is the newest version.".into(),
-        Status::Failed => "Could not get updates. RustySearch tries again later.".into(),
+        Status::Failed => "Could not look for updates just now.".into(),
         Status::Ready(installer) => {
             format!("Version {} is ready to install.", installer.version)
         }
@@ -913,7 +913,8 @@ fn updates(
             }
         }
     });
-    let note = "Downloads new versions in the background, and installs them when you close RustySearch.";
+    let note =
+        "Downloads new versions in the background, and installs them when you close RustySearch.";
     setting(ui, palette, "Update automatically", note, |ui| {
         ui.checkbox(&mut changed.auto_update, "");
     });
