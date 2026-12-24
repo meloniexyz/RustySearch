@@ -13,7 +13,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release
-        env: { CARGO_PROFILE_RELEASE_DEBUG: full, CARGO_PROFILE_RELEASE_STRIP: none }
       - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
         shell: pwsh
       - uses: actions/upload-artifact@v4
@@ -21,25 +20,31 @@ jobs:
           name: webview2-program
           path: |
             target/release/rustysearch.exe
-            target/release/rustysearch.pdb
             target/release/ublock
 
-  debug:
+  blocker:
     needs: windows
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: { round: [1, 2, 3, 4] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: webview2-program, path: new }
       - shell: pwsh
-        run: |
-          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
-          "cdb: $(Test-Path $cdb)"
-          $env:RUSTYSEARCH_DATA = Join-Path $env:RUNNER_TEMP data
-          $null = mkdir $env:RUSTYSEARCH_DATA
-          Set-Content "$env:RUSTYSEARCH_DATA/settings.json" '{"welcomed":true}'
-          $env:_NT_SYMBOL_PATH = "$pwd\new;srv*C:\sym*https://msdl.microsoft.com/download/symbols"
-          $p = Start-Process $cdb -PassThru -NoNewWindow -RedirectStandardOutput cdb.txt -ArgumentList '-g','-G','-lines','-c','".lines;.exr -1;.ecxr;kn 60;u @rip L4;q"','new\rustysearch.exe','https://www.youtube.com/'
-          if (-not $p.WaitForExit(150000)) { 'cdb still running'; $p.Kill() }
-          Get-Content cdb.txt | Select-String -NotMatch 'ModLoad' | Select-Object -Last 120
+        run: ./scripts/try-blocker.ps1 -Program new/rustysearch.exe -Output try/blocker
+  tabs:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: { round: [1, 2, 3, 4] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: webview2-program, path: new }
+      - shell: pwsh
+        run: ./scripts/try-tabs.ps1 -Program new/rustysearch.exe -Output try/tabs
