@@ -19,6 +19,7 @@ pub struct TitleBar {
 mod imp {
     use std::cell::RefCell;
     use std::collections::HashSet;
+    use std::ffi::c_void;
     use std::io;
     use std::ptr;
 
@@ -29,6 +30,12 @@ mod imp {
         WAIT_OBJECT_0, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
+        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest,
+    };
     use windows::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
@@ -40,8 +47,8 @@ mod imp {
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows::Win32::System::Threading::{
-        CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex,
-        WaitForSingleObject,
+        CreateMutexW, OpenMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex,
+        SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -176,6 +183,18 @@ mod imp {
         }
     }
 
+    /// Whether the installer is running. Its script creates this mutex.
+    pub fn is_installing() -> bool {
+        unsafe {
+            OpenMutexW(
+                SYNCHRONIZATION_SYNCHRONIZE,
+                false,
+                w!("Local\\RustySearch.Setup"),
+            )
+            .is_ok_and(|mutex| CloseHandle(mutex).is_ok())
+        }
+    }
+
     pub fn show_running_instance() {
         unsafe {
             let class = HSTRING::from(super::WINDOW_CLASS);
@@ -284,6 +303,80 @@ mod imp {
         }
     }
 
+    struct Http(*mut c_void);
+
+    impl Http {
+        fn new(handle: *mut c_void) -> io::Result<Self> {
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(handle))
+        }
+    }
+
+    impl Drop for Http {
+        fn drop(&mut self) {
+            let _ = unsafe { WinHttpCloseHandle(self.0) };
+        }
+    }
+
+    /// Downloads an address. Blocks, so call it from a thread of its own.
+    pub fn fetch(url: &str, to: &mut dyn io::Write) -> io::Result<()> {
+        let url = url::Url::parse(url).map_err(io::Error::other)?;
+        let host = HSTRING::from(url.host_str().unwrap_or_default());
+        let port = url.port_or_known_default().unwrap_or_default();
+        let path = HSTRING::from(&url[url::Position::BeforePath..url::Position::AfterQuery]);
+        let secure = match url.scheme() {
+            "http" => WINHTTP_OPEN_REQUEST_FLAGS(0),
+            _ => WINHTTP_FLAG_SECURE,
+        };
+        unsafe {
+            let session = Http::new(WinHttpOpen(
+                w!("RustySearch"),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ))?;
+            let connection = Http::new(WinHttpConnect(session.0, &host, port, 0))?;
+            let request = Http::new(WinHttpOpenRequest(
+                connection.0,
+                w!("GET"),
+                &path,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                ptr::null(),
+                secure,
+            ))?;
+            WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
+            WinHttpReceiveResponse(request.0, ptr::null_mut())?;
+
+            let mut status = 0u32;
+            let mut size = size_of_val(&status) as u32;
+            WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some((&raw mut status).cast()),
+                &mut size,
+                ptr::null_mut(),
+            )?;
+            if status != 200 {
+                return Err(io::Error::other(format!("{url} answered {status}")));
+            }
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let mut read = 0;
+                let length = buffer.len() as u32;
+                WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), length, &mut read)?;
+                if read == 0 {
+                    return Ok(());
+                }
+                to.write_all(&buffer[..read as usize])?;
+            }
+        }
+    }
+
     pub fn alert(message: &str) {
         unsafe {
             MessageBoxW(
@@ -307,6 +400,10 @@ mod imp {
 
     pub fn set_title_bar(_title_bar: TitleBar) {}
 
+    pub fn fetch(_url: &str, _to: &mut dyn io::Write) -> io::Result<()> {
+        Err(io::Error::other("updates are only for Windows"))
+    }
+
     pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
         Ok(data.to_vec())
     }
@@ -327,6 +424,10 @@ mod imp {
 
     pub fn claim_instance(_wait_ms: u32) -> Option<InstanceGuard> {
         Some(InstanceGuard)
+    }
+
+    pub fn is_installing() -> bool {
+        false
     }
 
     pub fn show_running_instance() {}

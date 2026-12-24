@@ -18,6 +18,7 @@ use crate::store::{Bookmark, Settings, Store, Theme};
 use crate::tabs::Tabs;
 use crate::theme::{self, Palette};
 use crate::ui::{self, Action, Editing, View};
+use crate::update::{self, Installer, Status, Then, Updater};
 use crate::welcome::Welcome;
 use crate::{import, omnibox, platform};
 
@@ -25,6 +26,9 @@ const SAVE_DELAY: Duration = Duration::from_secs(3);
 const COOKIE_EXPORT_LIMIT: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(16);
 const MEMORY_REFRESH: Duration = Duration::from_secs(2);
+/// When to look for updates: soon, but not while the first pages load, and then now and again.
+const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(30);
+const UPDATE_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long to wait for the other engine's program to finish when it hands over.
 const HANDOVER_WAIT_MS: u32 = 15_000;
 
@@ -45,6 +49,14 @@ pub fn run(kind: EngineKind, make: MakeParts) {
         }
     };
 
+    // Opening now would get in the way of the installer, so let it open RustySearch when it is done.
+    if !args.installed && platform::is_installing() {
+        if let Err(error) = update::open_after_installing(&store) {
+            log::error!("could not ask the installer to open RustySearch: {error}");
+        }
+        return;
+    }
+
     // Started directly, but the user prefers the other engine: let that program run instead.
     let wanted = store.settings().default_engine;
     if args.engine.is_none() && wanted != kind && launch::program(wanted).is_some() {
@@ -59,6 +71,15 @@ pub fn run(kind: EngineKind, make: MakeParts) {
         platform::show_running_instance();
         return;
     };
+    if !args.switched
+        && args.url.is_none()
+        && let Some(installer) = update::left_over(&store)
+    {
+        match installer.start(Then::Open) {
+            Ok(()) => return,
+            Err(error) => log::error!("could not start the update: {error}"),
+        }
+    }
 
     let event_loop = EventLoop::new().expect("the event loop starts once");
     let waker = Waker::new(event_loop.create_proxy());
@@ -70,6 +91,7 @@ pub fn run(kind: EngineKind, make: MakeParts) {
         make: Some(make),
         browser: None,
         next: None,
+        install: None,
     };
     if let Err(error) = event_loop.run_app(&mut app) {
         log::error!("event loop failed: {error}");
@@ -77,8 +99,14 @@ pub fn run(kind: EngineKind, make: MakeParts) {
 
     // The engine has to be gone before the other one starts, so that both never run at once.
     let next = app.next;
+    let install = app.install.take();
     drop(app);
     instance.release();
+    if let Some((installer, then)) = install
+        && let Err(error) = installer.start(then)
+    {
+        log::error!("could not start the update: {error}");
+    }
     if let Some(next) = next
         && let Err(error) = launch::start(next, true, None)
     {
@@ -95,6 +123,8 @@ struct App {
     browser: Option<Browser>,
     /// The engine to start after this program ends.
     next: Option<EngineKind>,
+    /// The update to install after this program ends.
+    install: Option<(Installer, Then)>,
 }
 
 impl ApplicationHandler for App {
@@ -150,6 +180,9 @@ impl App {
             && leaving.ready
         {
             self.next = leaving.switch_to;
+            if let (None, Some(Status::Ready(installer))) = (self.next, &browser.update) {
+                self.install = Some((installer.clone(), browser.after_update));
+            }
             event_loop.exit();
         }
     }
@@ -183,6 +216,12 @@ struct Browser {
     minimized: bool,
     notice: Option<String>,
     leaving: Option<Leaving>,
+
+    /// Not set in a copy that was not installed.
+    updater: Option<Updater>,
+    update: Option<Status>,
+    after_update: Then,
+    update_check_at: Option<Instant>,
 
     other_installed: bool,
     east_asian_font: bool,
@@ -247,7 +286,7 @@ impl Browser {
         );
 
         // A switch always brings the tabs along, whatever the setting says.
-        let mut tabs = if settings.restore_tabs || app.args.switched {
+        let mut tabs = if settings.restore_tabs || app.args.switched || app.args.tabs {
             Tabs::restore(store.session())
         } else {
             Tabs::restore(Default::default())
@@ -265,6 +304,9 @@ impl Browser {
             }
         }
 
+        let updater = Updater::new(&store, app.waker.clone());
+        let update_check_at = (updater.is_some() && settings.auto_update)
+            .then(|| Instant::now() + FIRST_UPDATE_CHECK);
         let mut browser = Self {
             engine,
             painter,
@@ -281,6 +323,10 @@ impl Browser {
             minimized: false,
             notice: None,
             leaving: None,
+            update: None,
+            after_update: Then::StayClosed,
+            update_check_at,
+            updater,
             other_installed: launch::program(app.kind.other()).is_some(),
             east_asian_font: false,
             visible: false,
@@ -420,6 +466,7 @@ impl Browser {
                 .as_ref()
                 .map(|leaving| leaving.message.as_str()),
             notice: self.notice.as_deref(),
+            update: self.update.as_ref(),
             memory: self.memory,
         };
         let shows_page = view.shows_page() && self.editing.welcome.is_none();
@@ -544,6 +591,15 @@ impl Browser {
             Action::Minimize => self.window.set_minimized(true),
             Action::ToggleMaximize => self.window.set_maximized(!self.window.is_maximized()),
             Action::CloseWindow => self.leave(None),
+            Action::CheckForUpdates => {
+                if let Some(updater) = &self.updater {
+                    updater.check();
+                }
+            }
+            Action::InstallUpdate => {
+                self.after_update = Then::OpenWithTabs;
+                self.leave(None);
+            }
         }
         self.window.request_redraw();
     }
@@ -732,6 +788,10 @@ impl Browser {
         if settings.block_ads != self.settings.block_ads {
             self.engine.set_block_ads(settings.block_ads);
         }
+        if settings.auto_update != self.settings.auto_update {
+            self.update_check_at =
+                (self.updater.is_some() && settings.auto_update).then(Instant::now);
+        }
         self.settings = settings;
         self.store.save_settings(&self.settings);
     }
@@ -739,6 +799,11 @@ impl Browser {
     fn poll_engine(&mut self) {
         for event in self.engine.poll() {
             self.engine_event(event);
+            self.window.request_redraw();
+        }
+        let update = self.updater.as_ref().map(Updater::status);
+        if update != self.update {
+            self.update = update;
             self.window.request_redraw();
         }
     }
@@ -907,6 +972,10 @@ impl Browser {
         if self.settings_open && self.memory_at <= now {
             self.window.request_redraw();
         }
+        if self.update_check_at.is_some_and(|time| time <= now) {
+            self.update_check_at = now.checked_add(UPDATE_CHECK);
+            self.act(Action::CheckForUpdates);
+        }
 
         let sleep_after = Duration::from_secs(u64::from(self.settings.sleep_after) * 60);
         let mut next_sleep = None;
@@ -922,6 +991,7 @@ impl Browser {
         [
             self.repaint_at,
             self.save_at,
+            self.update_check_at,
             next_sleep,
             self.leaving.as_ref().map(|leaving| leaving.deadline),
             // A little after the refresh is due, so that a pending redraw is not asked for twice.

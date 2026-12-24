@@ -5840,7 +5840,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustysearch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -5857,7 +5857,7 @@ dependencies = [
 
 [[package]]
 name = "rustysearch-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egui",
  "egui-winit",
@@ -5865,6 +5865,7 @@ dependencies = [
  "lz4_flex",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "url",
  "windows",
  "winit",
@@ -5872,7 +5873,7 @@ dependencies = [
 
 [[package]]
 name = "rustysearch-servo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cookie 0.18.4",
  "egui",

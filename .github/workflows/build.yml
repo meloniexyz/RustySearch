@@ -6,17 +6,57 @@ permissions:
   contents: read
   actions: read
 jobs:
-  shots:
+  windows:
+    name: WebView2 build
     runs-on: windows-2022
     steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release
+      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webview2-program
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
+  package:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: installer-test, path: it, run-id: 51651166943, github-token: '${{ github.token }}' }
+        with: { name: webview2-program, path: dist/RustySearch }
       - uses: actions/download-artifact@v4
-        with: { name: webview2-test, path: it/wv, run-id: 51651166943, github-token: '${{ github.token }}' }
+        with: { name: servo-program, path: dist/RustySearch/servo, run-id: 51652299709, github-token: '${{ github.token }}' }
       - shell: pwsh
         run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" /Odist installer\rustysearch.iss
+      - uses: actions/upload-artifact@v4
+        with: { name: setup, path: dist/RustySearchSetup.exe }
+  try:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [update, installer]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: setup, path: dist }
+      - shell: pwsh
+        run: ./scripts/try-${{ matrix.what }}.ps1 -Installer dist/RustySearchSetup.exe -Output try/${{ matrix.what }}
+      - name: Show screens
+        if: always()
+        shell: pwsh
+        run: |
           Add-Type -AssemblyName System.Drawing
-          foreach ($f in Get-ChildItem it -Recurse -Filter *.png) {
+          foreach ($f in Get-ChildItem try -Recurse -Filter *.png) {
             $i=[Drawing.Image]::FromFile($f.FullName); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
             "SHOT $($f.BaseName) " + [Convert]::ToBase64String($m.ToArray())
           }

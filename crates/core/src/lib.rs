@@ -14,6 +14,7 @@ pub mod store;
 mod tabs;
 mod theme;
 mod ui;
+mod update;
 mod welcome;
 
 pub use app::run;
