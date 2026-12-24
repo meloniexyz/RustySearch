@@ -97,6 +97,9 @@ struct Inner {
     block_ads: Cell<bool>,
     blocker: RefCell<Blocker>,
     exporting: Cell<bool>,
+    /// Pages to close from the event loop, because WebView2 crashes when one is closed in its own
+    /// callback.
+    closing: RefCell<Vec<ICoreWebView2Controller>>,
 }
 
 pub struct WebView2(Rc<Inner>);
@@ -124,6 +127,7 @@ impl WebView2 {
             block_ads: Cell::new(true),
             blocker: RefCell::new(Blocker::NotLoaded),
             exporting: Cell::new(false),
+            closing: RefCell::default(),
         });
         Ok(Self(inner))
     }
@@ -259,6 +263,9 @@ impl Engine for WebView2 {
     }
 
     fn poll(&mut self) -> Vec<Event> {
+        for page in self.0.closing.take() {
+            report("close the page", unsafe { page.Close() });
+        }
         self.0.events.take()
     }
 
@@ -290,6 +297,11 @@ impl Engine for WebView2 {
 impl Inner {
     fn send(&self, event: Event) {
         self.events.borrow_mut().push(event);
+        self.waker.wake();
+    }
+
+    fn close_soon(&self, page: ICoreWebView2Controller) {
+        self.closing.borrow_mut().push(page);
         self.waker.wake();
     }
 
@@ -399,7 +411,8 @@ impl Inner {
         };
         let Some(Page::Starting(start)) = previous else {
             // The tab was closed in the meantime.
-            return unsafe { page.controller.Close() };
+            self.close_soon(page.controller);
+            return Ok(());
         };
 
         report("set the theme", self.apply_theme(&page));
@@ -517,29 +530,26 @@ impl Inner {
     /// in YouTube's videos. Only a page of its own can tell when it is ready, so this opens one that
     /// nobody sees.
     fn prepare_blocker(self: &Rc<Self>, blocker: Option<ICoreWebView2BrowserExtension>) {
-        eprintln!("TRACE prepare");
-        let (Some(blocker), Some(environment)) = (blocker, self.environment.borrow().clone())
-        else {
-            return self.blocker_loaded(None);
+        let environment = self.environment.borrow().clone();
+        let (Some(blocker), Some(environment)) = (&blocker, environment) else {
+            return self.blocker_loaded(blocker);
         };
         let page = Rc::new(Cell::new(None::<ICoreWebView2Controller>));
         // Whatever goes wrong here, the ad blocker is there and pages must not wait any longer.
         let finish: Rc<dyn Fn(Result<()>)> = {
             let (inner, blocker, page) = (self.clone(), blocker.clone(), page.clone());
             Rc::new(move |result| {
-        eprintln!("TRACE finish {result:?}");
                 report("wait for the ad blocker", result);
                 if let Some(page) = page.take() {
-                    report("close its page", unsafe { page.Close() });
-        eprintln!("TRACE closed");
+                    inner.close_soon(page);
                 }
                 inner.blocker_loaded(Some(blocker.clone()));
             })
         };
         let next = finish.clone();
+        let blocker = blocker.clone();
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |result, controller| {
-                eprintln!("TRACE controller {result:?} {}", controller.is_some());
                 let asked = result.and_then(|()| unsafe {
                     let controller = controller.ok_or_else(windows::core::Error::empty)?;
                     page.set(Some(controller.clone()));
@@ -553,7 +563,6 @@ impl Inner {
             },
         ));
         let result = unsafe { environment.CreateCoreWebView2Controller(self.window, &handler) };
-        eprintln!("TRACE asked for a controller {result:?}");
         if result.is_err() {
             finish(result);
         }
@@ -565,7 +574,6 @@ impl Inner {
     }
 
     fn blocker_loaded(self: &Rc<Self>, blocker: Option<ICoreWebView2BrowserExtension>) {
-        eprintln!("TRACE loaded");
         let before = self.blocker.replace(Blocker::Loaded(blocker));
         let inner = self.clone();
         self.apply_blocker(Some(Box::new(move || {
@@ -874,7 +882,10 @@ impl Inner {
                 }
             }
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
-                self.close(tab);
+                let page = self.pages.borrow_mut().remove(&tab);
+                if let Some(Page::Open(page)) = page {
+                    self.close_soon(page.controller);
+                }
                 self.send(Event::Crashed(tab));
             }
             // WebView2 restarts its other processes by itself.
@@ -890,9 +901,7 @@ fn ask_blocker(
     next: Rc<dyn Fn(Result<()>)>,
 ) -> Result<()> {
     let id = text(|value| unsafe { blocker.Id(value) })?;
-        eprintln!("TRACE id {id}");
     let handler = NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
-        eprintln!("TRACE navigated");
         let answer = next.clone();
         let handler =
             CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _| {
