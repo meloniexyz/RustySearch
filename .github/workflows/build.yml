@@ -6,46 +6,79 @@ permissions:
   contents: read
   actions: read
 jobs:
-  measure:
+  windows:
+    name: WebView2 build
     runs-on: windows-2022
-    timeout-minutes: 25
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release
+      - name: Use the window without a title bar
+        shell: pwsh
+        run: ./scripts/try-window.ps1 -Program target/release/rustysearch.exe -Output try/window
+      - name: Block ads on YouTube
+        shell: pwsh
+        run: |
+          ./scripts/get-ublock.ps1 -Output target/release/ublock
+          ./scripts/try-blocker.ps1 -Program target/release/rustysearch.exe -Output try/blocker
+      - name: Show screens
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem try -Recurse -Filter *.png) {
+            $i=[Drawing.Image]::FromFile($f.FullName); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
+            "SHOT $($f.BaseName) " + [Convert]::ToBase64String($m.ToArray())
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webview2-test
+          path: try
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webview2-program
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
+
+  measure:
+    needs: windows
+    if: always()
+    runs-on: windows-2022
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        page: [video, verge, wiki]
+        page: [yt, verge, video]
+        round: [1, 2, 3]
     env:
       GH_TOKEN: ${{ github.token }}
-      SHOTS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: old, run-id: 51404259698, github-token: "${{ github.token }}" }
+        with: { name: webview2-program, path: new }
       - shell: pwsh
         run: |
-          gh release list --repo uBlockOrigin/uBOL-home --limit 3
-          gh release view --repo uBlockOrigin/uBOL-home --json tagName,assets -q '.tagName, (.assets[]|.name+" "+.digest)'
           gh release download --repo brave/brave-browser --pattern BraveBrowserStandaloneSilentSetup.exe
           Start-Process .\BraveBrowserStandaloneSilentSetup.exe -Wait
           $brave = Get-ChildItem "$env:ProgramFiles\BraveSoftware","$env:LOCALAPPDATA\BraveSoftware" -Recurse -Filter brave.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          "brave: $($brave.FullName) $($brave.VersionInfo.ProductVersion)"
           Start-Process python -ArgumentList '-m','http.server','9334','--bind','127.0.0.1','--directory','exp' -WindowStyle Hidden
-          $url = @{ video = 'http://127.0.0.1:9334/loop.html'; verge = 'https://www.theverge.com/'; wiki = 'https://en.wikipedia.org/wiki/Istanbul' }['${{ matrix.page }}']
-          $r = (Resolve-Path old/rustysearch.exe).Path
+          $page = '${{ matrix.page }}'
+          $url = @{ video = 'http://127.0.0.1:9334/loop.html'; verge = 'https://www.theverge.com/'; yt = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' }[$page]
+          $r = (Get-ChildItem new -Recurse -Filter rustysearch.exe).FullName
           $auto = '--autoplay-policy=no-user-gesture-required'
           $n = 'rustysearch','msedgewebview2'
-          $base = '--disable-background-networking --disable-component-update --disable-breakpad --disable-domain-reliability'
-          function M($l, $f) { ./exp/measure.ps1 -Label "${{ matrix.page }} $l" -Exe $r -Arguments $url -Flags "$auto $f" -Names $n }
-          ./exp/measure.ps1 -Label "${{ matrix.page }} brave" -Exe $brave.FullName -Arguments '--no-first-run','--no-default-browser-check',$auto,$url -Names brave
-          $env:SHOTS = ''
-          ./exp/measure.ps1 -Label "${{ matrix.page }} brave again" -Exe $brave.FullName -Arguments '--no-first-run','--no-default-browser-check',$auto,$url -Names brave
-          $env:SHOTS = '1'
-          M 'now' ''
-          $env:SHOTS = ''
-          M 'now again' ''
-          M 'quiet' $base
-          M 'spare' '--disable-features=SpareRendererForSitePerProcess'
-          M 'gpu-in' '--in-process-gpu'
-          M 'net-in' '--enable-features=NetworkServiceInProcess2 --disable-features=StorageServiceOutOfProcess'
+          function B { ./exp/measure.ps1 -Label "$page brave" -Exe $brave.FullName -Arguments '--no-first-run','--no-default-browser-check',$auto,$url -Names brave }
+          function M($l, $f) { ./exp/measure.ps1 -Label "$page $l" -Exe $r -Arguments $url -Flags "$auto $f" -Names $n }
+          # The first start of each is not measured: it sets up the profile.
+          $null = ./exp/measure.ps1 -Label x -Exe $brave.FullName -Arguments '--no-first-run',$url -Names brave -Settle 15 -Window 1
+          if ('${{ matrix.round }}' -eq '1') { $env:SHOTS = '1' }
+          B
+          M 'new' ''
           M 'lowend' '--enable-low-end-device-mode'
-          M 'jssize' '--js-flags=--optimize-for-size'
-          M 'limit1' '--renderer-process-limit=1'
+          M 'lowend+js' '--enable-low-end-device-mode --js-flags=--optimize-for-size'
+          M 'js' '--js-flags=--optimize-for-size'
