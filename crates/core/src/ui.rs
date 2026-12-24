@@ -1,4 +1,4 @@
-//! The interface: sidebar, toolbar, new tab page and settings. It reads the browser's state and
+//! The interface: tabs, toolbar, bookmarks, new tab page and settings. It reads the browser's state and
 //! returns what the user asked for as [`Action`]s.
 
 use std::collections::HashSet;
@@ -18,8 +18,14 @@ use crate::theme::Palette;
 use crate::welcome::{self, Welcome};
 
 const SIDEBAR_WIDTH: f32 = 236.0;
-const TOOLBAR_HEIGHT: f32 = 48.0;
+/// The tabs stand in for the title bar, so the window buttons are in here too.
+pub const TAB_STRIP_HEIGHT: f32 = 40.0;
+const TOOLBAR_HEIGHT: f32 = 44.0;
 const ROW_HEIGHT: f32 = 34.0;
+const TAB_WIDTH: std::ops::RangeInclusive<f32> = 64.0..=220.0;
+const WINDOW_BUTTON_WIDTH: f32 = 46.0;
+/// Always left free next to the tabs, to drag the window by.
+const DRAG_WIDTH: f32 = 48.0;
 
 #[derive(Debug, PartialEq)]
 pub enum Action {
@@ -48,6 +54,9 @@ pub enum Action {
         preferences: bool,
     },
     FinishWelcome,
+    Minimize,
+    ToggleMaximize,
+    CloseWindow,
 }
 
 /// What the interface needs to know to draw itself.
@@ -59,6 +68,7 @@ pub struct View<'a> {
     pub bookmarks: &'a [Bookmark],
     pub settings_open: bool,
     pub fullscreen: bool,
+    pub maximized: bool,
     pub leaving: Option<&'a str>,
     pub notice: Option<&'a str>,
     pub memory: Option<u64>,
@@ -80,6 +90,12 @@ pub struct Editing {
     search: String,
     last_tab: Option<TabId>,
     open_folders: HashSet<String>,
+    /// The first tab in view, when there are too many for the strip.
+    first_tab: usize,
+    /// The tab and tab count the strip was last scrolled for.
+    strip_seen: (TabId, usize),
+    /// Where the strip has something to click. The rest of it drags the window.
+    pub strip_controls: Vec<Rect>,
     /// Set while the setup covers the whole window.
     pub welcome: Option<Welcome>,
 }
@@ -100,33 +116,30 @@ pub fn show(
     let palette = Palette::of(view.settings.theme, view.settings.accent);
     let mut actions = Vec::new();
     let plain = Frame::NONE.fill(palette.background);
+    editing.strip_controls.clear();
 
     if view.leaving.is_none()
         && let Some(welcome) = &mut editing.welcome
     {
         CentralPanel::default().frame(plain).show_inside(ui, |ui| {
             welcome::show(ui, view, welcome, palette, &mut actions);
+            let mut strip = ui.max_rect();
+            strip.max.y = strip.min.y + TAB_STRIP_HEIGHT;
+            editing.strip_controls = window_buttons(ui, view, palette, strip, &mut actions);
         });
         return actions;
     }
 
     if !view.fullscreen {
-        if view.settings.sidebar {
-            Panel::left("sidebar")
-                .exact_size(SIDEBAR_WIDTH)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(
-                    Frame::NONE
-                        .fill(palette.sidebar)
-                        .inner_margin(Margin::same(8)),
-                )
-                .show_inside(ui, |ui| sidebar(ui, view, palette, editing, &mut actions));
-        }
+        Panel::top("tabs")
+            .exact_size(TAB_STRIP_HEIGHT)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(palette.strip))
+            .show_inside(ui, |ui| tab_strip(ui, view, palette, editing, &mut actions));
         Panel::top("toolbar")
             .exact_size(TOOLBAR_HEIGHT)
             .show_separator_line(false)
-            .frame(plain.inner_margin(Margin::symmetric(10, 8)))
+            .frame(plain.inner_margin(Margin::symmetric(10, 6)))
             .show_inside(ui, |ui| toolbar(ui, view, palette, editing, &mut actions));
         if let Some(notice) = view.notice {
             Panel::top("notice")
@@ -147,6 +160,16 @@ pub fn show(
                     });
                 });
         }
+        if view.settings.bookmarks_sidebar {
+            Panel::left("bookmarks")
+                .exact_size(SIDEBAR_WIDTH)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(plain.inner_margin(Margin::same(8)))
+                .show_inside(ui, |ui| {
+                    bookmark_list(ui, view, palette, editing, &mut actions)
+                });
+        }
     }
 
     CentralPanel::default().frame(plain).show_inside(ui, |ui| {
@@ -163,7 +186,138 @@ pub fn show(
     actions
 }
 
-fn sidebar(
+fn tab_strip(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    editing: &mut Editing,
+    actions: &mut Vec<Action>,
+) {
+    let strip = ui.max_rect();
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    let mut controls = window_buttons(ui, view, palette, strip, actions);
+
+    let left = strip.left() + 8.0;
+    let new_tab = vec2(32.0, 28.0);
+    let taken = WINDOW_BUTTON_WIDTH * 3.0 + DRAG_WIDTH + new_tab.x + 8.0;
+    let room = (strip.right() - taken - left).max(*TAB_WIDTH.start());
+    let count = view.tabs.iter().count();
+    let width = (room / count as f32).clamp(*TAB_WIDTH.start(), *TAB_WIDTH.end());
+    let visible = ((room / width) as usize).clamp(1, count);
+
+    // The wheel moves through tabs that do not fit. Otherwise the active one stays in view.
+    let active = view.tabs.active().id;
+    if editing.strip_seen != (active, count) {
+        editing.strip_seen = (active, count);
+        let index = view.tabs.iter().position(|tab| tab.id == active);
+        let index = index.unwrap_or_default();
+        editing.first_tab = editing
+            .first_tab
+            .clamp((index + 1).saturating_sub(visible), index);
+    }
+    if ui.rect_contains_pointer(strip) {
+        ui.input(|input| {
+            for event in &input.events {
+                if let egui::Event::MouseWheel { delta, .. } = event {
+                    if delta.x + delta.y > 0.0 {
+                        editing.first_tab = editing.first_tab.saturating_sub(1);
+                    } else {
+                        editing.first_tab += 1;
+                    }
+                }
+            }
+        });
+    }
+    editing.first_tab = editing.first_tab.min(count - visible);
+
+    let mut x = left;
+    for tab in view.tabs.iter().skip(editing.first_tab).take(visible) {
+        let rect = Rect::from_min_max(pos2(x, strip.top() + 6.0), pos2(x + width, strip.bottom()));
+        x += width;
+        controls.push(rect);
+        let lead = match tab {
+            Tab { audio: true, .. } => Lead::Icon(Icon::Sound),
+            Tab { awake: false, .. } if !tab.is_blank() => Lead::Icon(Icon::Moon),
+            _ => Lead::Letter,
+        };
+        let selected = tab.id == active && !view.settings_open;
+        let result = ui
+            .push_id(tab.id, |ui| {
+                item(
+                    ui,
+                    palette,
+                    rect,
+                    &tab.label(),
+                    lead,
+                    Shape::Tab { selected },
+                    Some("Close tab"),
+                )
+            })
+            .inner;
+        if result.removed || result.middle_clicked {
+            actions.push(Action::CloseTab(tab.id));
+        } else if result.clicked {
+            actions.push(Action::SelectTab(tab.id));
+        }
+    }
+
+    let button = Rect::from_min_size(pos2(x + 6.0, strip.top() + 8.0), new_tab);
+    controls.push(button);
+    if icon_button_at(ui, palette, button, Icon::Plus, "New tab", true).clicked() {
+        actions.push(Action::NewTab);
+    }
+    editing.strip_controls = controls;
+}
+
+/// Minimise, maximise and close, at the right end of the strip. Returns where they are.
+fn window_buttons(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    strip: Rect,
+    actions: &mut Vec<Action>,
+) -> Vec<Rect> {
+    let maximize = if view.maximized {
+        (Icon::Restore, "Restore")
+    } else {
+        (Icon::Maximize, "Maximize")
+    };
+    let buttons = [
+        (Icon::Close, "Close", Action::CloseWindow),
+        (maximize.0, maximize.1, Action::ToggleMaximize),
+        (Icon::Minimize, "Minimize", Action::Minimize),
+    ];
+    let mut right = strip.right();
+    buttons
+        .into_iter()
+        .map(|(icon, label, action)| {
+            let rect = Rect::from_min_max(
+                pos2(right - WINDOW_BUTTON_WIDTH, strip.top()),
+                pos2(right, strip.bottom()),
+            );
+            right = rect.left();
+            let response = ui.interact(rect, ui.id().with(label), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+            let mut color = palette.text;
+            if response.hovered() || response.has_focus() {
+                let fill = if icon == Icon::Close {
+                    color = egui::Color32::WHITE;
+                    egui::Color32::from_rgb(196, 43, 28)
+                } else {
+                    palette.hover
+                };
+                ui.painter().rect_filled(rect, 0.0, fill);
+            }
+            icon.paint(ui.painter(), rect, color);
+            if response.clicked() {
+                actions.push(action);
+            }
+            rect
+        })
+        .collect()
+}
+
+fn bookmark_list(
     ui: &mut Ui,
     view: &View,
     palette: Palette,
@@ -171,61 +325,20 @@ fn sidebar(
     actions: &mut Vec<Action>,
 ) {
     ui.spacing_mut().item_spacing.y = 2.0;
-    if row(ui, palette, "New tab", Lead::Icon(Icon::Plus), false, None).clicked {
-        actions.push(Action::NewTab);
-    }
-    ui.add_space(6.0);
-
-    Panel::bottom("sidebar-footer")
-        .show_separator_line(false)
-        .frame(Frame::NONE.inner_margin(Margin {
-            top: 6,
-            ..Margin::ZERO
-        }))
-        .show_inside(ui, |ui| {
-            let clicked = row(
-                ui,
-                palette,
-                "Settings",
-                Lead::Icon(Icon::Gear),
-                view.settings_open,
-                None,
-            );
-            if clicked.clicked {
-                actions.push(Action::ShowSettings(!view.settings_open));
-            }
-        });
-
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        let active = view.tabs.active().id;
-        for tab in view.tabs.iter() {
-            let selected = tab.id == active && !view.settings_open;
-            let lead = match tab {
-                Tab { audio: true, .. } => Lead::Icon(Icon::Sound),
-                Tab { awake: false, .. } if !tab.is_blank() => Lead::Icon(Icon::Moon),
-                _ => Lead::Letter,
-            };
-            let result = ui
-                .push_id(tab.id, |ui| {
-                    row(ui, palette, &tab.label(), lead, selected, Some("Close tab"))
-                })
-                .inner;
-            if result.removed {
-                actions.push(Action::CloseTab(tab.id));
-            } else if result.clicked {
-                actions.push(Action::SelectTab(tab.id));
-            }
-        }
-
-        if view.bookmarks.is_empty() {
-            return;
-        }
-        ui.add_space(14.0);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(RichText::new("Bookmarks").size(12.0).color(palette.muted));
+    });
+    ui.add_space(4.0);
+    if view.bookmarks.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(10.0);
-            ui.label(RichText::new("Bookmarks").size(12.0).color(palette.muted));
+            ui.label("Press Ctrl+D on a page to add one.");
         });
-        ui.add_space(4.0);
+        return;
+    }
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let (loose, filed): (Vec<_>, Vec<_>) =
             view.bookmarks.iter().partition(|b| b.folder.is_empty());
         for bookmark in loose {
@@ -247,7 +360,7 @@ fn sidebar(
             let label = format!("{name} ({})", inside.len());
             let result = ui
                 .push_id(("folder", name), |ui| {
-                    row(ui, palette, &label, Lead::Icon(Icon::Folder), false, None)
+                    row(ui, palette, &label, Lead::Icon(Icon::Folder), None)
                 })
                 .inner;
             if result.clicked && !editing.open_folders.remove(name) {
@@ -275,7 +388,6 @@ fn bookmark_row(ui: &mut Ui, palette: Palette, bookmark: &Bookmark, actions: &mu
                 palette,
                 &bookmark.title,
                 Lead::Letter,
-                false,
                 Some("Remove bookmark"),
             )
         })
@@ -301,44 +413,61 @@ struct RowResult {
     removed: bool,
 }
 
-/// One line in the sidebar. With `remove`, a cross appears on hover and the middle button removes
-/// a selected or hovered row.
-fn row(
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Row,
+    Tab { selected: bool },
+}
+
+/// One line in the bookmarks sidebar.
+fn row(ui: &mut Ui, palette: Palette, label: &str, lead: Lead, remove: Option<&str>) -> RowResult {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
+    item(ui, palette, rect, label, lead, Shape::Row, remove)
+}
+
+/// A tab or a bookmark. With `remove`, a cross appears on hover and on the selected tab.
+fn item(
     ui: &mut Ui,
     palette: Palette,
+    rect: Rect,
     label: &str,
     lead: Lead,
-    selected: bool,
+    shape: Shape,
     remove: Option<&str>,
 ) -> RowResult {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    let selected = shape == Shape::Tab { selected: true };
+    let response = ui.interact(rect, ui.id().with("item"), Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, label));
 
     let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     let painter = ui.painter_at(rect);
-    if selected || hovered {
-        let fill = if selected {
-            palette.surface
-        } else {
-            palette.hover.gamma_multiply(0.6)
-        };
-        painter.rect_filled(rect, 6.0, fill);
+    let corners = match shape {
+        Shape::Row => CornerRadius::same(6),
+        // A tab stands on the toolbar.
+        Shape::Tab { .. } => CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+    };
+    if selected {
+        painter.rect_filled(rect, corners, palette.background);
+        let bar = Rect::from_min_size(
+            pos2(rect.left() + 10.0, rect.top()),
+            vec2(rect.width() - 20.0, 2.0),
+        );
+        painter.rect_filled(bar, 1.0, palette.accent);
+    } else if hovered {
+        painter.rect_filled(rect, corners, palette.hover.gamma_multiply(0.6));
     }
     if response.has_focus() {
         painter.rect_stroke(
             rect,
-            6.0,
+            corners,
             Stroke::new(1.0_f32, palette.accent),
             egui::StrokeKind::Inside,
         );
-    }
-    if selected {
-        let bar = Rect::from_center_size(
-            pos2(rect.left() + 2.0, rect.center().y),
-            vec2(2.0, ROW_HEIGHT * 0.55),
-        );
-        painter.rect_filled(bar, 1.0, palette.accent);
     }
 
     let color = if selected || hovered {
@@ -369,8 +498,9 @@ fn row(
         removed: false,
     };
     let mut text_right = rect.right() - 8.0;
+    // On a narrow tab the cross would leave no room to click the tab itself.
     if let Some(remove) = remove
-        && (hovered || selected)
+        && (selected || hovered && rect.width() > 90.0)
     {
         text_right -= 24.0;
         let button =
@@ -380,13 +510,16 @@ fn row(
         result.clicked &= !result.removed;
     }
 
+    let text_width = text_right - rect.left() - 38.0;
+    if text_width < 20.0 {
+        return result;
+    }
     let mut job = egui::text::LayoutJob::simple_singleline(
         label.to_owned(),
         FontId::proportional(13.5),
         color,
     );
-    job.wrap =
-        egui::text::TextWrapping::truncate_at_width((text_right - rect.left() - 38.0).max(0.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let position = pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0);
     painter.galley(position, galley, color);
@@ -435,9 +568,9 @@ fn toolbar(
     let tab = view.tabs.active();
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if icon_button(ui, palette, Icon::Sidebar, "Show or hide the sidebar", true).clicked() {
+        if icon_button(ui, palette, Icon::Sidebar, "Show or hide bookmarks", true).clicked() {
             actions.push(Action::Change(Settings {
-                sidebar: !view.settings.sidebar,
+                bookmarks_sidebar: !view.settings.bookmarks_sidebar,
                 ..view.settings.clone()
             }));
         }
@@ -458,9 +591,7 @@ fn toolbar(
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if !view.settings.sidebar
-                && icon_button(ui, palette, Icon::Gear, "Settings", true).clicked()
-            {
+            if icon_button(ui, palette, Icon::Gear, "Settings", true).clicked() {
                 actions.push(Action::ShowSettings(!view.settings_open));
             }
             let saved = view
@@ -664,7 +795,7 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                         ui,
                         palette,
                         "Block ads and trackers",
-                        "Off on YouTube, which can refuse to play videos otherwise.",
+                        view.engine.blocking_note(),
                         |ui| {
                             ui.checkbox(&mut changed.block_ads, "");
                         },

@@ -24,16 +24,26 @@ jobs:
       - name: Play a streamed video
         shell: pwsh
         run: ./scripts/try-video.ps1 -Program target/release/rustysearch.exe -Output try
+      - name: Use the window without a title bar
+        shell: pwsh
+        run: ./scripts/try-window.ps1 -Program target/release/rustysearch.exe -Output try/window
+      - name: Block ads on YouTube
+        shell: pwsh
+        run: |
+          ./scripts/get-ublock.ps1 -Output target/release/ublock
+          ./scripts/try-blocker.ps1 -Program target/release/rustysearch.exe -Output try/blocker
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: video-test
+          name: webview2-test
           path: try
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: webview2-program
-          path: target/release/rustysearch.exe
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
 
   servo:
     name: Servo build

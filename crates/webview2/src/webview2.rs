@@ -6,21 +6,23 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rustysearch_core::{
-    Cookie, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, TabId, Waker, blocklist,
+    Cookie, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, TabId, Waker,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
     HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
+    SourceChangedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -34,6 +36,10 @@ use winit::window::Window;
 
 /// Not a real tab. Used when cookies are needed but no page is open.
 const COOKIE_PAGE: TabId = 0;
+
+/// uBlock Origin Lite, unpacked next to the program by the installer.
+const BLOCKER_FOLDER: &str = "ublock";
+const BLOCKER_NAME: &str = "uBlock Origin Lite";
 
 /// What a page does as soon as it exists.
 enum Start {
@@ -59,6 +65,14 @@ struct OpenPage {
     webview: ICoreWebView2,
 }
 
+/// Pages wait for the ad blocker, or the first one would load with its ads.
+enum Blocker {
+    NotLoaded,
+    Loading(Vec<(TabId, Start)>),
+    /// Empty when this copy of RustySearch came without it.
+    Loaded(Option<ICoreWebView2BrowserExtension>),
+}
+
 struct Inner {
     window: HWND,
     waker: Waker,
@@ -74,6 +88,7 @@ struct Inner {
     rect: Cell<PageRect>,
     dark: Cell<bool>,
     block_ads: Cell<bool>,
+    blocker: RefCell<Blocker>,
     exporting: Cell<bool>,
 }
 
@@ -100,6 +115,7 @@ impl WebView2 {
             rect: Cell::default(),
             dark: Cell::new(true),
             block_ads: Cell::new(true),
+            blocker: RefCell::new(Blocker::NotLoaded),
             exporting: Cell::new(false),
         });
         Ok(Self(inner))
@@ -144,6 +160,12 @@ impl Engine for WebView2 {
 
     fn navigate(&mut self, tab: TabId, url: &str) {
         if let Some(Page::Starting(start)) = self.0.pages.borrow_mut().get_mut(&tab) {
+            *start = Start::Url(url.to_owned());
+            return;
+        }
+        if let Blocker::Loading(waiting) = &mut *self.0.blocker.borrow_mut()
+            && let Some((_, start)) = waiting.iter_mut().find(|(waiting, _)| *waiting == tab)
+        {
             *start = Start::Url(url.to_owned());
             return;
         }
@@ -226,6 +248,7 @@ impl Engine for WebView2 {
 
     fn set_block_ads(&mut self, block: bool) {
         self.0.block_ads.set(block);
+        self.0.apply_blocker(None);
     }
 
     fn poll(&mut self) -> Vec<Event> {
@@ -316,11 +339,13 @@ impl Inner {
                 Ok(())
             },
         ));
+        let options = CoreWebView2EnvironmentOptions::default();
         let result = unsafe {
+            options.set_are_browser_extensions_enabled(true);
             CreateCoreWebView2EnvironmentWithOptions(
                 PCWSTR::null(),
                 &HSTRING::from(self.data.as_path()),
-                None,
+                &ICoreWebView2EnvironmentOptions::from(options),
                 &handler,
             )
         };
@@ -378,6 +403,34 @@ impl Inner {
             report("carry a cookie over", add_cookie(&page.webview, &cookie));
         }
 
+        if self.exporting.get() {
+            self.export_from(&page);
+            return Ok(());
+        }
+        let first = {
+            let mut blocker = self.blocker.borrow_mut();
+            match &mut *blocker {
+                Blocker::Loaded(_) => {
+                    drop(blocker);
+                    return self.begin(tab, &page, start);
+                }
+                Blocker::Loading(waiting) => {
+                    waiting.push((tab, start));
+                    false
+                }
+                Blocker::NotLoaded => {
+                    *blocker = Blocker::Loading(vec![(tab, start)]);
+                    true
+                }
+            }
+        };
+        if first {
+            self.load_blocker(&page);
+        }
+        Ok(())
+    }
+
+    fn begin(&self, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
         match start {
             Start::Url(url) => {
                 if let Err(error) = unsafe { page.webview.Navigate(&HSTRING::from(url.as_str())) } {
@@ -391,15 +444,120 @@ impl Inner {
             },
             Start::Nothing => {}
         }
-        if self.exporting.get() {
-            self.export_from(&page);
-        } else if self.shown.get() == Some(tab) {
+        if self.shown.get() == Some(tab) {
             unsafe {
                 page.controller
                     .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?
             };
         }
         Ok(())
+    }
+
+    /// Finds the ad blocker in the profile, or adds it. WebView2 remembers it, and forgets it again
+    /// when an update of RustySearch changes its files.
+    fn load_blocker(self: &Rc<Self>, page: &OpenPage) {
+        let folder = std::env::current_exe()
+            .ok()
+            .and_then(|program| Some(program.parent()?.join(BLOCKER_FOLDER)))
+            .filter(|folder| folder.join("manifest.json").is_file());
+        let Some(folder) = folder else {
+            log::warn!("this copy of RustySearch has no ad blocker");
+            return self.blocker_loaded(None);
+        };
+        let result = (|| unsafe {
+            let profile = page
+                .webview
+                .cast::<ICoreWebView2_13>()?
+                .Profile()?
+                .cast::<ICoreWebView2Profile7>()?;
+            let inner = self.clone();
+            let owner = profile.clone();
+            profile.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(
+                Box::new(move |result, list| {
+                    let known =
+                        result.and_then(|()| list.map_or(Ok(None), |list| find_blocker(&list)));
+                    match known {
+                        Ok(Some(blocker)) => inner.blocker_loaded(Some(blocker)),
+                        Ok(None) => inner.add_blocker(&owner, &folder),
+                        Err(error) => inner.blocker_failed(&error),
+                    }
+                    Ok(())
+                }),
+            ))
+        })();
+        if let Err(error) = result {
+            self.blocker_failed(&error);
+        }
+    }
+
+    fn add_blocker(self: &Rc<Self>, profile: &ICoreWebView2Profile7, folder: &Path) {
+        let inner = self.clone();
+        let handler =
+            ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, blocker| {
+                match result {
+                    Ok(()) => inner.blocker_loaded(blocker),
+                    Err(error) => inner.blocker_failed(&error),
+                }
+                Ok(())
+            }));
+        let result = unsafe { profile.AddBrowserExtension(&HSTRING::from(folder), &handler) };
+        if let Err(error) = result {
+            self.blocker_failed(&error);
+        }
+    }
+
+    fn blocker_failed(self: &Rc<Self>, error: &windows::core::Error) {
+        log::error!("could not load the ad blocker: {error}");
+        self.blocker_loaded(None);
+    }
+
+    fn blocker_loaded(self: &Rc<Self>, blocker: Option<ICoreWebView2BrowserExtension>) {
+        let before = self.blocker.replace(Blocker::Loaded(blocker));
+        let inner = self.clone();
+        self.apply_blocker(Some(Box::new(move || {
+            let Blocker::Loading(waiting) = before else {
+                return;
+            };
+            for (tab, start) in waiting {
+                // The tab may have been closed in the meantime.
+                if let Some(page) = inner.page(tab)
+                    && let Err(error) = inner.begin(tab, &page, start)
+                {
+                    log::error!("could not start the page: {error}");
+                }
+            }
+        })));
+    }
+
+    /// Turns the ad blocker on or off to match the setting, and then calls `next`.
+    fn apply_blocker(&self, next: Option<Box<dyn FnOnce()>>) {
+        let next = next.unwrap_or_else(|| Box::new(|| {}));
+        let blocker = match &*self.blocker.borrow() {
+            Blocker::Loaded(Some(blocker)) => blocker.clone(),
+            _ => return next(),
+        };
+        let wanted = self.block_ads.get();
+        unsafe {
+            if flag(|value| blocker.IsEnabled(value)).is_ok_and(|enabled| enabled == wanted) {
+                return next();
+            }
+            // Pages wait for `next`, so it has to run even when the call fails right away.
+            let next = Rc::new(Cell::new(Some(next)));
+            let after = next.clone();
+            let handler = BrowserExtensionEnableCompletedHandler::create(Box::new(move |result| {
+                report("switch the ad blocker", result);
+                if let Some(next) = after.take() {
+                    next();
+                }
+                Ok(())
+            }));
+            if let Err(error) = blocker.Enable(wanted, &handler) {
+                log::error!("could not switch the ad blocker: {error}");
+                if let Some(next) = next.take() {
+                    next();
+                }
+            }
+        }
     }
 
     fn apply_visibility(&self, tab: TabId, page: &OpenPage) {
@@ -623,26 +781,6 @@ impl Inner {
                 })),
                 &mut token,
             )?;
-
-            // Only requests to listed hosts reach the handler. All others go straight through.
-            for domain in blocklist::DOMAINS {
-                for pattern in [format!("*://{domain}/*"), format!("*://*.{domain}/*")] {
-                    webview.AddWebResourceRequestedFilter(
-                        &HSTRING::from(pattern),
-                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    )?;
-                }
-            }
-            let inner = self.clone();
-            webview.add_WebResourceRequested(
-                &WebResourceRequestedEventHandler::create(Box::new(move |webview, args| {
-                    match (webview, args) {
-                        (Some(webview), Some(args)) => inner.filter_request(&webview, &args),
-                        _ => Ok(()),
-                    }
-                })),
-                &mut token,
-            )?;
         }
         Ok(())
     }
@@ -676,6 +814,7 @@ impl Inner {
                     .map(|(tab, _)| tab)
                     .collect();
                 self.environment.replace(None);
+                self.blocker.replace(Blocker::NotLoaded);
                 for tab in tabs {
                     self.send(Event::Crashed(tab));
                 }
@@ -688,30 +827,21 @@ impl Inner {
             _ => {}
         }
     }
+}
 
-    fn filter_request(
-        &self,
-        webview: &ICoreWebView2,
-        args: &ICoreWebView2WebResourceRequestedEventArgs,
-    ) -> Result<()> {
-        if !self.block_ads.get() {
-            return Ok(());
+/// The list also names the extensions that WebView2 itself is made with, such as its PDF viewer.
+fn find_blocker(
+    list: &ICoreWebView2BrowserExtensionList,
+) -> Result<Option<ICoreWebView2BrowserExtension>> {
+    let mut count = 0;
+    unsafe { list.Count(&mut count)? };
+    for index in 0..count {
+        let extension = unsafe { list.GetValueAtIndex(index)? };
+        if text(|value| unsafe { extension.Name(value) })? == BLOCKER_NAME {
+            return Ok(Some(extension));
         }
-        unsafe {
-            let request = text(|value| args.Request()?.Uri(value))?;
-            let page = text(|value| webview.Source(value))?;
-            if !blocklist::blocks(&page, &request) {
-                return Ok(());
-            }
-            let environment = self.environment.borrow().clone();
-            if let Some(environment) = environment {
-                let response =
-                    environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?;
-                args.SetResponse(&response)?;
-            }
-        }
-        Ok(())
     }
+    Ok(None)
 }
 
 fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option<Shortcut>> {

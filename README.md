@@ -20,10 +20,10 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 
 ## What it does
 
-- Tabs and bookmarks in a sidebar, and one address bar for addresses and searches
+- Tabs in the title bar, one address bar for addresses and searches, and a sidebar for bookmarks
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Background tabs go to sleep after 15 minutes, which frees their memory
-- Blocks common ad and tracking hosts, except on YouTube
+- Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
 - Settings for the default engine, search engine, theme, sleep time and reopening tabs
 
 ## Known limits
@@ -33,6 +33,8 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - Switching engine reloads every tab, so text typed into a form is lost.
 - Some sites tie a sign-in to the browser it was made in, and will ask you to sign in again.
 - A sleeping tab loses its back and forward history.
+- The ad blocker's filters are updated by installing a newer RustySearch. YouTube changes often, so an ad
+  can get through until then.
 
 ## Keys
 
@@ -44,7 +46,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 | Ctrl+R or F5 | Reload |
 | Alt+Left, Alt+Right | Back, forward |
 | Ctrl+D | Bookmark the page |
-| Ctrl+B | Show or hide the sidebar |
+| Ctrl+B | Show or hide the bookmarks sidebar |
 | Ctrl+, | Settings |
 | F11 | Full screen |
 
@@ -54,6 +56,12 @@ The WebView2 program needs only Rust and the Visual Studio C++ build tools:
 
 ```
 cargo run --release
+```
+
+It blocks ads once uBlock Origin Lite is next to it:
+
+```
+scripts\get-ublock.ps1 -Output target\release\ublock
 ```
 
 Servo is a separate program in its own folder, because it is large and brings many libraries. It also
@@ -69,6 +77,9 @@ needs LLVM and GStreamer, and the first build takes an hour or more. The steps a
 | `crates/webview2` | `rustysearch.exe`, the program you start |
 | `crates/servo` | `rustysearch-servo.exe`, started by the other one when you pick Servo |
 | `installer` | The installer and its pictures |
+
+[uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home) is a separate program by Raymond Hill,
+under the GPLv3. The installer puts an unchanged copy of it, with its licence, in the `ublock` folder.
 
 Everything is saved in `%LOCALAPPDATA%\RustySearch`. When you switch engine, cookies pass through a file
 that is encrypted for your Windows account and deleted as soon as it has been read. Servo itself keeps

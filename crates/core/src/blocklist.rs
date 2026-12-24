@@ -1,4 +1,4 @@
-//! A short built-in list of ad and tracking hosts.
+//! A short built-in list of ad and tracking hosts, for Servo. WebView2 uses uBlock Origin Lite.
 //!
 //! Full filter lists cost tens of megabytes of memory once parsed. This list covers the networks
 //! that appear on most sites, and costs almost nothing.
@@ -86,13 +86,9 @@ fn is_blocked(host: &str) -> bool {
     DOMAINS.iter().any(|domain| matches_domain(&host, domain))
 }
 
-/// Pages that are left alone. YouTube can refuse to play videos when it notices blocked ads, and Google
-/// needs its own ad hosts for some sign-in checks.
+/// Google needs its own ad hosts for some sign-in checks.
 fn is_exempt_page(host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    ["youtube.com", "youtube-nocookie.com", "accounts.google.com"]
-        .iter()
-        .any(|domain| matches_domain(&host, domain))
+    matches_domain(&host.to_ascii_lowercase(), "accounts.google.com")
 }
 
 fn matches_domain(host: &str, domain: &str) -> bool {
@@ -118,7 +114,8 @@ mod tests {
         let ad = "https://ad.doubleclick.net/x.js";
         assert!(blocks("https://example.com/", ad));
         assert!(blocks("about:blank", ad));
-        assert!(!blocks("https://www.youtube.com/watch", ad));
+        assert!(blocks("https://www.youtube.com/watch", ad));
+        assert!(!blocks("https://accounts.google.com/signin", ad));
         assert!(!blocks(
             "https://mixpanel.com/",
             "https://mixpanel.com/app.js"
@@ -127,11 +124,5 @@ mod tests {
             "https://example.com/",
             "https://example.com/doubleclick.net"
         ));
-    }
-
-    #[test]
-    fn youtube_is_exempt() {
-        assert!(is_exempt_page("www.youtube.com"));
-        assert!(!is_exempt_page("notyoutube.com"));
     }
 }

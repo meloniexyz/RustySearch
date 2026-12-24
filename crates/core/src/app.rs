@@ -23,6 +23,7 @@ use crate::{import, omnibox, platform};
 
 const SAVE_DELAY: Duration = Duration::from_secs(3);
 const COOKIE_EXPORT_LIMIT: Duration = Duration::from_secs(5);
+const FRAME: Duration = Duration::from_millis(16);
 const MEMORY_REFRESH: Duration = Duration::from_secs(2);
 /// How long to wait for the other engine's program to finish when it hands over.
 const HANDOVER_WAIT_MS: u32 = 15_000;
@@ -179,6 +180,7 @@ struct Browser {
 
     settings_open: bool,
     page_fullscreen: bool,
+    minimized: bool,
     notice: Option<String>,
     leaving: Option<Leaving>,
 
@@ -191,6 +193,7 @@ struct Browser {
     page_rect: PageRect,
     shown: Option<TabId>,
 
+    drawn_at: Instant,
     repaint_at: Option<Instant>,
     save_at: Option<Instant>,
     memory: Option<u64>,
@@ -220,6 +223,8 @@ impl Browser {
                 .create_window(attributes)
                 .map_err(|e| e.to_string())?,
         );
+
+        platform::remove_title_bar(&window);
 
         let Parts {
             mut engine,
@@ -273,6 +278,7 @@ impl Browser {
             editing: Editing::default(),
             settings_open: false,
             page_fullscreen: false,
+            minimized: false,
             notice: None,
             leaving: None,
             other_installed: launch::program(app.kind.other()).is_some(),
@@ -283,6 +289,7 @@ impl Browser {
             cursor: PhysicalPosition::default(),
             page_rect: PageRect::default(),
             shown: None,
+            drawn_at: Instant::now(),
             repaint_at: None,
             save_at: None,
             memory: None,
@@ -313,6 +320,17 @@ impl Browser {
             WindowEvent::RedrawRequested => {
                 self.draw();
                 return;
+            }
+            // Windows gives a minimised window no size. Its page can stop drawing until it is back.
+            WindowEvent::Resized(size) => {
+                let minimized = size.width == 0 || size.height == 0;
+                if minimized != self.minimized {
+                    self.minimized = minimized;
+                    self.show_active_page();
+                    if !minimized && self.shown.is_some() {
+                        self.engine.focus_page();
+                    }
+                }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => self.cursor = *position,
@@ -346,7 +364,13 @@ impl Browser {
             .on_window_event(&self.window, &event)
             .repaint
         {
-            self.window.request_redraw();
+            // A mouse can report a thousand moves a second. The screen shows far fewer.
+            if let WindowEvent::CursorMoved { .. } = event {
+                let soon = self.drawn_at + FRAME;
+                self.repaint_at = Some(self.repaint_at.map_or(soon, |time| time.min(soon)));
+            } else {
+                self.window.request_redraw();
+            }
         }
     }
 
@@ -390,6 +414,7 @@ impl Browser {
             bookmarks: &self.bookmarks,
             settings_open: self.settings_open,
             fullscreen: self.page_fullscreen,
+            maximized: self.window.is_maximized(),
             leaving: self
                 .leaving
                 .as_ref()
@@ -425,7 +450,8 @@ impl Browser {
             .viewport_output
             .get(&ViewportId::ROOT)
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
-        self.repaint_at = Instant::now().checked_add(delay);
+        self.drawn_at = Instant::now();
+        self.repaint_at = self.drawn_at.checked_add(delay);
 
         if let Some(rect) = page_rect.filter(|_| shows_page) {
             let rect = to_pixels(rect, scale);
@@ -434,6 +460,15 @@ impl Browser {
                 self.engine.set_page_rect(rect);
             }
         }
+        let controls = self.editing.strip_controls.iter();
+        platform::set_title_bar(platform::TitleBar {
+            height: if self.page_fullscreen {
+                0
+            } else {
+                (ui::TAB_STRIP_HEIGHT * scale).round() as i32
+            },
+            controls: controls.map(|rect| to_pixels(*rect, scale)).collect(),
+        });
         for action in actions {
             self.act(action);
         }
@@ -506,6 +541,9 @@ impl Browser {
                     self.editing.focus_address();
                 }
             }
+            Action::Minimize => self.window.set_minimized(true),
+            Action::ToggleMaximize => self.window.set_maximized(!self.window.is_maximized()),
+            Action::CloseWindow => self.leave(None),
         }
         self.window.request_redraw();
     }
@@ -551,6 +589,8 @@ impl Browser {
             theme::load_fonts(self.egui_state.egui_ctx(), true);
             self.east_asian_font = true;
         }
+        // Otherwise nothing would show where they went.
+        settings.bookmarks_sidebar |= added > 0;
         self.store.save_bookmarks(&self.bookmarks);
         self.change_settings(settings);
         if let Some(welcome) = &mut self.editing.welcome {
@@ -588,8 +628,8 @@ impl Browser {
             Shortcut::Back => self.act(Action::Back),
             Shortcut::Forward => self.act(Action::Forward),
             Shortcut::ToggleBookmark => self.act(Action::ToggleBookmark),
-            Shortcut::ToggleSidebar => self.act(Action::Change(Settings {
-                sidebar: !self.settings.sidebar,
+            Shortcut::ToggleBookmarks => self.act(Action::Change(Settings {
+                bookmarks_sidebar: !self.settings.bookmarks_sidebar,
                 ..self.settings.clone()
             })),
             Shortcut::ToggleFullscreen => {
@@ -644,8 +684,10 @@ impl Browser {
 
     /// Wakes the active tab if needed, and shows it unless something else covers the page area.
     fn show_active_page(&mut self) {
-        let covered =
-            self.settings_open || self.leaving.is_some() || self.editing.welcome.is_some();
+        let covered = self.settings_open
+            || self.minimized
+            || self.leaving.is_some()
+            || self.editing.welcome.is_some();
         let tab = self.tabs.active_mut();
         let page = (!covered && !tab.is_blank()).then_some(tab.id);
         if let Some(id) = page

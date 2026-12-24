@@ -41,8 +41,9 @@ SetupAppTitle=RustySearch
 SetupWindowTitle=RustySearch
 
 [InstallDelete]
-; Libraries that a newer version no longer uses must not stay behind.
+; Files that a newer version no longer uses must not stay behind.
 Type: filesandordirs; Name: "{app}\servo"
+Type: filesandordirs; Name: "{app}\ublock"
 
 [Files]
 Source: "install.png"; Flags: dontcopy
