@@ -1,8 +1,10 @@
 //! Colours follow the default dark and light themes of the Feishin music player.
 
+use std::fs::File;
 use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
+use memmap2::Mmap;
 
 use crate::store::{Accent, Theme};
 
@@ -110,12 +112,16 @@ pub fn apply(ctx: &egui::Context, theme: Theme, accent: Accent) {
 pub fn load_fonts(ctx: &egui::Context, east_asian: bool) {
     let mut fonts = FontDefinitions::default();
     let mut add = |file: &str, first: bool| {
-        let Ok(bytes) = std::fs::read(format!("C:\\Windows\\Fonts\\{file}")) else {
+        let path = format!("C:\\Windows\\Fonts\\{file}");
+        // SAFETY: Windows keeps its fonts as they are while a program has them open.
+        let Ok(font) = File::open(path).and_then(|file| unsafe { Mmap::map(&file) }) else {
             return;
         };
+        // Mapped, only the parts of a font that are used take memory. It stays until the program ends.
+        let font: &'static [u8] = Box::leak(Box::new(font));
         fonts
             .font_data
-            .insert(file.to_owned(), Arc::new(FontData::from_owned(bytes)));
+            .insert(file.to_owned(), Arc::new(FontData::from_static(font)));
         let family = fonts.families.entry(FontFamily::Proportional).or_default();
         let position = if first { 0 } else { family.len() };
         family.insert(position, file.to_owned());

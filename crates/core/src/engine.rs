@@ -168,9 +168,11 @@ pub trait Engine {
 
 /// Puts the finished interface on screen.
 pub trait Painter {
+    /// Draws the window. A page covers everything below the first `rows` rows of pixels.
     fn paint(
         &mut self,
         size: (u32, u32),
+        rows: u32,
         pixels_per_point: f32,
         primitives: &[egui::ClippedPrimitive],
         textures: &egui::TexturesDelta,

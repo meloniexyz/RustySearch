@@ -52,6 +52,7 @@ impl Painter for GlPainter {
     fn paint(
         &mut self,
         size: (u32, u32),
+        _rows: u32,
         pixels_per_point: f32,
         primitives: &[egui::ClippedPrimitive],
         textures: &egui::TexturesDelta,
