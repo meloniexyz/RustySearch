@@ -15,48 +15,42 @@ jobs:
       - run: cargo build --locked --release
       - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
         shell: pwsh
+      - run: ./scripts/try-blocker.ps1 -Program target/release/rustysearch.exe -Output try/blocker
+        shell: pwsh
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: webview2-program
           path: |
             target/release/rustysearch.exe
             target/release/ublock
-  package:
+  new:
     needs: windows
+    if: always()
     runs-on: windows-2022
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: dist/RustySearch }
-      - uses: actions/download-artifact@v4
-        with: { name: servo-program, path: dist/RustySearch/servo, run-id: 51693341514, github-token: '${{ github.token }}' }
-      - shell: pwsh
-        run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" /Odist installer\rustysearch.iss
-      - uses: actions/upload-artifact@v4
-        with: { name: setup, path: dist/RustySearchSetup.exe }
-  try:
-    needs: package
-    runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        what: [update]
+        load: [0, 4, 12]
+        copy: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: setup, path: dist }
+        with: { name: webview2-program, path: prog }
       - shell: pwsh
-        run: ./scripts/try-${{ matrix.what }}.ps1 -Installer dist/RustySearchSetup.exe -Output try/${{ matrix.what }}
-      - name: Show screens
-        if: always()
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          foreach ($f in Get-ChildItem try -Recurse -Filter *.png) {
-            $i=[Drawing.Image]::FromFile($f.FullName); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
-            "SHOT $($f.BaseName) " + [Convert]::ToBase64String($m.ToArray())
-          }
+        run: ./scripts/repeat-new.ps1 -Program prog/rustysearch.exe -Load ${{ matrix.load }} -Times 6
+  old:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [0, 4, 12]
+        copy: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: webview2-program, path: prog, run-id: 51856543289, github-token: '${{ github.token }}' }
+      - shell: pwsh
+        run: ./scripts/repeat-new.ps1 -Program prog/rustysearch.exe -Load ${{ matrix.load }} -Times 6

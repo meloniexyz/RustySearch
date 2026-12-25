@@ -1,4 +1,4 @@
-# Checks the window without a title bar: dragging, the window buttons, and closing.
+# Checks the window without a title bar: dragging it and its tabs, the window buttons, and closing.
 param(
     [Parameter(Mandatory)][string]$Program,
     [Parameter(Mandatory)][string]$Output
@@ -9,6 +9,7 @@ $Output = (Resolve-Path $Output).Path
 $env:RUSTYSEARCH_DATA = Join-Path $Output 'data'
 New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
 Set-Content "$env:RUSTYSEARCH_DATA\settings.json" '{"welcomed":true}'
+Set-Content "$env:RUSTYSEARCH_DATA\session.json" '{"tabs":[{"title":"One","url":"https://example.com/"},{"title":"Two","url":"https://example.org/"}],"active":0}'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
@@ -90,6 +91,31 @@ try {
     $null = [Win]::SetForegroundWindow($window)
     Start-Sleep 1
     Save-Screen 'restored'
+
+    # Drag the second tab, which is asleep, to the front. Let go over the page, which is another
+    # program's window, to see that RustySearch keeps the mouse until then.
+    $corner = New-Object Win+Point; $null = [Win]::ClientToScreen($window, [ref]$corner)
+    $top = $corner.Y + 20
+    $null = [Win]::SetCursorPos($corner.X + 300, $top)
+    Start-Sleep -Milliseconds 300
+    [Win]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    foreach ($x in 280, 240, 200, 160, 120, 80) {
+        $null = [Win]::SetCursorPos($corner.X + $x, $top)
+        Start-Sleep -Milliseconds 50
+    }
+    # The page wakes up and takes the focus while its tab is still held.
+    Start-Sleep 3
+    Save-Screen 'dragging'
+    $null = [Win]::SetCursorPos($corner.X + 80, $top + 300)
+    Start-Sleep -Milliseconds 300
+    [Win]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+    # The new order is saved a few seconds later.
+    Start-Sleep 5
+    Save-Screen 'dropped'
+    $session = Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json
+    Assert 'The first tab' $session.tabs[0].url 'https://example.org/'
+    Assert 'The active tab' $session.active 0
+
     Click ($right - 23) ($outer.Top + 20)
     if (-not $browser.WaitForExit(10000)) { throw 'the close button did not close RustySearch' }
     Assert 'Exit code' $browser.ExitCode 0

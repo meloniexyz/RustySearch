@@ -16,21 +16,23 @@ use rustysearch_core::{
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    BrowserExtensionEnableCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
-    SourceChangedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_OEM_COMMA,
     VK_RIGHT, VK_SHIFT, VK_TAB,
 };
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -43,11 +45,20 @@ const COOKIE_PAGE: TabId = 0;
 const BLOCKER_FOLDER: &str = "ublock";
 const BLOCKER_NAME: &str = "uBlock Origin Lite";
 
-/// How long a newly added ad blocker gets before pages open. It can stop requests right away, but it
-/// needs about a second to set up the scripts that remove the ads in YouTube's videos. Nothing tells
-/// us when they are ready: only a page of the ad blocker could, and WebView2 crashes after closing
-/// one.
-const BLOCKER_SETUP: Duration = Duration::from_secs(3);
+/// A newly added ad blocker can stop requests right away, but it needs a while to set up the scripts
+/// that remove the ads in YouTube's videos. Nothing tells us when they are ready: only a page of the
+/// ad blocker could, and WebView2 crashes after closing one. So a page of our own, that nobody sees,
+/// loads again and again until those scripts change it. It never reaches the network, but its
+/// address has to be one that they work on. This one is not www.youtube.com, because a site that was
+/// visited before can answer for its own addresses.
+const BLOCKER_TEST: &str = "https://www.youtubekids.com/rustysearch";
+const BLOCKER_TEST_PAGE: &str = include_str!("blocker-test.html");
+
+/// Pages open after this long even if the ad blocker does not get ready.
+const BLOCKER_LIMIT: Duration = Duration::from_secs(20);
+
+/// Lets the graphics card decode YouTube's videos.
+const YOUTUBE: &str = include_str!("youtube.js");
 
 /// What a page does as soon as it exists.
 enum Start {
@@ -81,6 +92,15 @@ enum Blocker {
     Loaded(Option<ICoreWebView2BrowserExtension>),
 }
 
+/// An ad blocker that was just added, and is still setting itself up.
+struct NewBlocker {
+    extension: ICoreWebView2BrowserExtension,
+    added: Instant,
+    ready: bool,
+    /// Shows [`BLOCKER_TEST_PAGE`].
+    test: Option<ICoreWebView2Controller>,
+}
+
 struct Inner {
     window: HWND,
     waker: Waker,
@@ -97,8 +117,7 @@ struct Inner {
     dark: Cell<bool>,
     block_ads: Cell<bool>,
     blocker: RefCell<Blocker>,
-    /// An ad blocker that was just added, and when pages may open.
-    new_blocker: Cell<Option<(ICoreWebView2BrowserExtension, Instant)>>,
+    new_blocker: RefCell<Option<NewBlocker>>,
     exporting: Cell<bool>,
 }
 
@@ -126,7 +145,7 @@ impl WebView2 {
             dark: Cell::new(true),
             block_ads: Cell::new(true),
             blocker: RefCell::new(Blocker::NotLoaded),
-            new_blocker: Cell::new(None),
+            new_blocker: RefCell::default(),
             exporting: Cell::new(false),
         });
         Ok(Self(inner))
@@ -263,12 +282,7 @@ impl Engine for WebView2 {
     }
 
     fn poll(&mut self) -> Vec<Event> {
-        match self.0.new_blocker.take() {
-            Some((blocker, ready)) if ready <= Instant::now() => {
-                self.0.blocker_loaded(Some(blocker));
-            }
-            waiting => self.0.new_blocker.set(waiting),
-        }
+        self.0.check_new_blocker();
         self.0.events.take()
     }
 
@@ -424,12 +438,29 @@ impl Inner {
             self.export_from(&page);
             return Ok(());
         }
+        let inner = self.clone();
+        let webview = page.webview.clone();
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+            move |result, _| {
+                report("add the script for YouTube", result);
+                // The tab may have been closed in the meantime.
+                match inner.page(tab) {
+                    Some(page) => inner.open_first(tab, &page, start),
+                    None => Ok(()),
+                }
+            },
+        ));
+        unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(YOUTUBE), &handler) }
+    }
+
+    /// Opens the first address of a page, once the ad blocker is there.
+    fn open_first(self: &Rc<Self>, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
         let first = {
             let mut blocker = self.blocker.borrow_mut();
             match &mut *blocker {
                 Blocker::Loaded(_) => {
                     drop(blocker);
-                    return self.begin(tab, &page, start);
+                    return self.begin(tab, page, start);
                 }
                 Blocker::Loading(waiting) => {
                     waiting.push((tab, start));
@@ -442,7 +473,7 @@ impl Inner {
             }
         };
         if first {
-            self.load_blocker(&page);
+            self.load_blocker(page);
         }
         Ok(())
     }
@@ -524,14 +555,111 @@ impl Inner {
         }
     }
 
-    fn set_up_blocker(&self, blocker: ICoreWebView2BrowserExtension) {
-        let ready = Instant::now() + BLOCKER_SETUP;
-        self.new_blocker.set(Some((blocker, ready)));
+    /// Keeps pages waiting until the ad blocker works on them.
+    fn set_up_blocker(self: &Rc<Self>, extension: ICoreWebView2BrowserExtension) {
+        self.new_blocker.replace(Some(NewBlocker {
+            extension,
+            added: Instant::now(),
+            ready: false,
+            test: None,
+        }));
         let waker = self.waker.clone();
         thread::spawn(move || {
-            thread::sleep(BLOCKER_SETUP);
+            thread::sleep(BLOCKER_LIMIT);
             waker.wake();
         });
+
+        let Some(environment) = self.environment.borrow().clone() else {
+            return;
+        };
+        let inner = self.clone();
+        let owner = environment.clone();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                if let Err(error) = result {
+                    log::error!("could not open the page that tests the ad blocker: {error}");
+                }
+                if let Some(controller) = controller {
+                    report(
+                        "test the ad blocker",
+                        inner.test_blocker(&owner, controller),
+                    );
+                }
+                Ok(())
+            },
+        ));
+        report("test the ad blocker", unsafe {
+            environment.CreateCoreWebView2Controller(self.window, &handler)
+        });
+    }
+
+    fn test_blocker(
+        self: &Rc<Self>,
+        environment: &ICoreWebView2Environment,
+        controller: ICoreWebView2Controller,
+    ) -> Result<()> {
+        match &mut *self.new_blocker.borrow_mut() {
+            Some(blocker) => blocker.test = Some(controller.clone()),
+            // It took so long that the pages are open already.
+            None => return unsafe { controller.Close() },
+        }
+        let environment = environment.clone();
+        let mut token = 0;
+        unsafe {
+            let webview = controller.CoreWebView2()?;
+            webview.AddWebResourceRequestedFilter(
+                &HSTRING::from(BLOCKER_TEST),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            )?;
+            webview.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    args.map_or(Ok(()), |args| {
+                        args.SetResponse(&environment.CreateWebResourceResponse(
+                            SHCreateMemStream(Some(BLOCKER_TEST_PAGE.as_bytes())).as_ref(),
+                            200,
+                            w!("OK"),
+                            w!("Content-Type: text/html"),
+                        )?)
+                    })
+                })),
+                &mut token,
+            )?;
+            let inner = self.clone();
+            webview.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_, _| {
+                    if let Some(blocker) = &mut *inner.new_blocker.borrow_mut() {
+                        blocker.ready = true;
+                    }
+                    inner.waker.wake();
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            webview.Navigate(&HSTRING::from(BLOCKER_TEST))
+        }
+    }
+
+    /// Lets the pages open once a new ad blocker is ready, or took too long.
+    fn check_new_blocker(self: &Rc<Self>) {
+        let done = self
+            .new_blocker
+            .borrow_mut()
+            .take_if(|blocker| blocker.ready || blocker.added.elapsed() >= BLOCKER_LIMIT);
+        let Some(blocker) = done else {
+            return;
+        };
+        let seconds = blocker.added.elapsed().as_secs_f32();
+        if blocker.ready {
+            log::info!("the ad blocker was ready after {seconds:.1} seconds");
+        } else {
+            log::warn!("the ad blocker was not ready after {seconds:.1} seconds");
+        }
+        if let Some(test) = blocker.test {
+            report("close the page that tests the ad blocker", unsafe {
+                test.Close()
+            });
+        }
+        self.blocker_loaded(Some(blocker.extension));
     }
 
     fn blocker_failed(self: &Rc<Self>, error: &windows::core::Error) {
@@ -637,6 +765,11 @@ impl Inner {
         let tabs: Vec<_> = self.pages.borrow().keys().copied().collect();
         for tab in tabs {
             self.close(tab);
+        }
+        if let Some(test) = self.new_blocker.take().and_then(|blocker| blocker.test) {
+            report("close the page that tests the ad blocker", unsafe {
+                test.Close()
+            });
         }
         self.environment.replace(None);
     }
@@ -843,7 +976,7 @@ impl Inner {
                     .collect();
                 self.environment.replace(None);
                 self.blocker.replace(Blocker::NotLoaded);
-                self.new_blocker.set(None);
+                self.new_blocker.replace(None);
                 for tab in tabs {
                     self.send(Event::Crashed(tab));
                 }

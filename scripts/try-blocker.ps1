@@ -23,6 +23,9 @@ try {
         if (-not $browser.WaitForExit(10000)) { $browser.Kill(); throw 'RustySearch did not close' }
         Get-Content "$Output\log-$start.txt"
         if ($result -ne 0) { exit $result }
+        if ($start -eq 'new' -and -not (Select-String 'the ad blocker was ready' "$Output\log-new.txt" -Quiet)) {
+            throw 'The page that tests the ad blocker never found it ready'
+        }
         # WebView2 keeps its data folder for a moment after the window is gone.
         Start-Sleep 3
     }

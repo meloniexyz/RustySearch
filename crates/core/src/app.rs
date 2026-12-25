@@ -233,6 +233,8 @@ struct Browser {
     title: String,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
+    /// A mouse button went down on the interface, which then gets the mouse until it is let go.
+    interface_pressed: bool,
     page_rect: PageRect,
     shown: Option<TabId>,
 
@@ -337,6 +339,7 @@ impl Browser {
             title: String::new(),
             modifiers: ModifiersState::empty(),
             cursor: PhysicalPosition::default(),
+            interface_pressed: false,
             page_rect: PageRect::default(),
             shown: None,
             drawn_at: Instant::now(),
@@ -397,7 +400,12 @@ impl Browser {
             _ => {}
         }
 
-        let over_page = self.shown.is_some() && contains(self.page_rect, self.cursor);
+        let over_page = self.shown.is_some()
+            && !self.interface_pressed
+            && contains(self.page_rect, self.cursor);
+        if let WindowEvent::MouseInput { state, .. } = event {
+            self.interface_pressed = state == ElementState::Pressed && !over_page;
+        }
         if self.engine.window_event(&event, over_page) {
             return;
         }
@@ -511,7 +519,8 @@ impl Browser {
             .get(&ViewportId::ROOT)
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
         self.drawn_at = Instant::now();
-        self.repaint_at = self.drawn_at.checked_add(delay);
+        // Animations ask for the next frame at once, which would keep a processor core busy.
+        self.repaint_at = self.drawn_at.checked_add(delay.max(FRAME));
 
         if let Some(rect) = page_rect
             && rect != self.page_rect
@@ -545,6 +554,11 @@ impl Browser {
                 self.settings_open = false;
                 self.tabs.select(id);
                 self.show_active_page();
+            }
+            Action::MoveTab(id, index) => {
+                self.tabs.move_to(id, index);
+                self.window.request_redraw();
+                self.save_soon();
             }
             Action::CloseTab(id) => self.close_tab(id),
             Action::Go(text) => {
