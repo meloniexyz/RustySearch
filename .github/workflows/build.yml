@@ -6,17 +6,62 @@ permissions:
   contents: read
   actions: read
 jobs:
-  diag:
+  windows:
+    name: WebView2 build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release
+      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webview2-program
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
+  whole:
+    needs: windows
     runs-on: windows-2022
     timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        load: [2, 3, 4, 5, 6, 8]
+        copy: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: webview2-program, path: prog }
+      - shell: pwsh
+        run: |
+          foreach ($i in 1..4) { ./scripts/try-blocker.ps1 -Program prog/rustysearch.exe -Output try/$i; "RESULT whole $i $LASTEXITCODE" }
+  new:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [0, 4, 6, 8]
+        copy: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: webview2-program, path: prog }
+      - shell: pwsh
+        run: ./scripts/repeat-new.ps1 -Program prog/rustysearch.exe -Load ${{ matrix.load }} -Times 5
+  old:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [0, 4]
         copy: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: prog, run-id: 51864417404, github-token: '${{ github.token }}' }
+        with: { name: webview2-program, path: prog, run-id: 51856543289, github-token: '${{ github.token }}' }
       - shell: pwsh
-        run: ./scripts/time.ps1 -Program prog/rustysearch.exe -Load ${{ matrix.load }}
+        run: ./scripts/repeat-new.ps1 -Program prog/rustysearch.exe -Load ${{ matrix.load }} -Times 5

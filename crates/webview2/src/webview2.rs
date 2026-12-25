@@ -28,13 +28,17 @@ use webview2_com::{
     WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::System::Threading::{
+    GetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, SetPriorityClass,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_OEM_COMMA,
     VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, PWSTR, Result, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -598,10 +602,12 @@ impl Inner {
         environment: &ICoreWebView2Environment,
         controller: ICoreWebView2Controller,
     ) -> Result<()> {
-        match &mut *self.new_blocker.borrow_mut() {
-            Some(blocker) => blocker.test = Some(controller.clone()),
+        let waiting = self.new_blocker.borrow_mut().as_mut().map(|blocker| {
+            blocker.test = Some(controller.clone());
+        });
+        if waiting.is_none() {
             // It took so long that the pages are open already.
-            None => return unsafe { controller.Close() },
+            return unsafe { controller.Close() };
         }
         let environment = environment.clone();
         let mut token = 0;
@@ -613,6 +619,7 @@ impl Inner {
             )?;
             webview.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    report("hurry the ad blocker", hurry_blocker(&environment));
                     args.map_or(Ok(()), |args| {
                         args.SetResponse(&environment.CreateWebResourceResponse(
                             SHCreateMemStream(Some(BLOCKER_TEST_PAGE.as_bytes())).as_ref(),
@@ -989,6 +996,38 @@ impl Inner {
             _ => {}
         }
     }
+}
+
+/// WebView2 runs an ad blocker with the lowest priority there is, because it has no page to show. On
+/// a busy PC it would never get ready that way. Its process ends by itself once it has nothing to do.
+fn hurry_blocker(environment: &ICoreWebView2Environment) -> Result<()> {
+    unsafe {
+        let processes = environment
+            .cast::<ICoreWebView2Environment8>()?
+            .GetProcessInfos()?;
+        let mut count = 0;
+        processes.Count(&mut count)?;
+        for index in 0..count {
+            let info = processes.GetValueAtIndex(index)?;
+            let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+            info.Kind(&mut kind)?;
+            if kind != COREWEBVIEW2_PROCESS_KIND_RENDERER {
+                continue;
+            }
+            let mut id = 0;
+            info.ProcessId(&mut id)?;
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION;
+            // It may have ended in the meantime.
+            let Ok(process) = OpenProcess(access, false, id as u32) else {
+                continue;
+            };
+            let process = Owned::new(process);
+            if GetPriorityClass(*process) == IDLE_PRIORITY_CLASS.0 {
+                SetPriorityClass(*process, NORMAL_PRIORITY_CLASS)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The list also names the extensions that WebView2 itself is made with, such as its PDF viewer.

@@ -1,7 +1,7 @@
 param([string]$Program,[int]$Load,[int]$Times)
 $env:RUST_LOG='info'
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9333'
-$busy = 1..$Load | Where-Object { $Load -gt 0 } | ForEach-Object { $p = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','while($true){}'; $p.PriorityClass='AboveNormal'; $p }
+$busy = 1..$Load | Where-Object { $Load -gt 0 } | ForEach-Object { $p = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','while($true){}'; $p }
 foreach ($i in 1..$Times) {
   $env:RUSTYSEARCH_DATA = "$PWD\data$i"; New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
   Set-Content "$env:RUSTYSEARCH_DATA\settings.json" '{"welcomed":true,"block_ads":true}'
