@@ -1,0 +1,273 @@
+//! Settings, bookmarks and the tab list, kept as small JSON files.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::engine::EngineKind;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// The colour of highlights and buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    #[default]
+    Blue,
+    Purple,
+    Pink,
+    Orange,
+    Green,
+}
+
+impl Accent {
+    pub const ALL: [Self; 5] = [
+        Self::Blue,
+        Self::Purple,
+        Self::Pink,
+        Self::Orange,
+        Self::Green,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Purple => "Purple",
+            Self::Pink => "Pink",
+            Self::Orange => "Orange",
+            Self::Green => "Green",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchEngine {
+    #[default]
+    Google,
+    DuckDuckGo,
+    Bing,
+    Brave,
+}
+
+impl SearchEngine {
+    pub const ALL: [Self; 4] = [Self::Google, Self::DuckDuckGo, Self::Bing, Self::Brave];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Bing => "Bing",
+            Self::Brave => "Brave",
+        }
+    }
+
+    pub fn query_url(self) -> &'static str {
+        match self {
+            Self::Google => "https://www.google.com/search",
+            Self::DuckDuckGo => "https://duckduckgo.com/",
+            Self::Bing => "https://www.bing.com/search",
+            Self::Brave => "https://search.brave.com/search",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub default_engine: EngineKind,
+    pub theme: Theme,
+    pub accent: Accent,
+    pub search: SearchEngine,
+    pub block_ads: bool,
+    /// Minutes before a background tab is put to sleep. Zero means never.
+    pub sleep_after: u32,
+    pub restore_tabs: bool,
+    pub bookmarks_sidebar: bool,
+    pub auto_update: bool,
+    /// Whether the setup has been finished or skipped.
+    pub welcomed: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            default_engine: EngineKind::default(),
+            theme: Theme::default(),
+            accent: Accent::default(),
+            search: SearchEngine::default(),
+            block_ads: true,
+            sleep_after: 15,
+            restore_tabs: true,
+            bookmarks_sidebar: false,
+            auto_update: true,
+            welcomed: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub title: String,
+    pub url: String,
+    /// Empty for a bookmark that is in no folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedTab {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub tabs: Vec<SavedTab>,
+    pub active: usize,
+}
+
+/// The folder that holds everything RustySearch saves.
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    /// `RUSTYSEARCH_DATA` overrides the location, which tests and portable installs use.
+    pub fn open() -> io::Result<Self> {
+        let root = match std::env::var_os("RUSTYSEARCH_DATA") {
+            Some(path) => PathBuf::from(path),
+            None => default_root().ok_or_else(|| io::Error::other("no user data folder"))?,
+        };
+        Self::at(root)
+    }
+
+    pub fn at(root: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(&root)?;
+        Ok(Self { root })
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    pub fn settings(&self) -> Settings {
+        read(&self.path("settings.json"))
+    }
+
+    pub fn save_settings(&self, settings: &Settings) {
+        self.write("settings.json", settings);
+    }
+
+    pub fn bookmarks(&self) -> Vec<Bookmark> {
+        read(&self.path("bookmarks.json"))
+    }
+
+    pub fn save_bookmarks(&self, bookmarks: &[Bookmark]) {
+        self.write("bookmarks.json", bookmarks);
+    }
+
+    pub fn session(&self) -> Session {
+        read(&self.path("session.json"))
+    }
+
+    pub fn save_session(&self, session: &Session) {
+        self.write("session.json", session);
+    }
+
+    fn write<T: Serialize + ?Sized>(&self, name: &str, value: &T) {
+        let result = serde_json::to_vec_pretty(value)
+            .map_err(io::Error::from)
+            .and_then(|bytes| write_atomic(&self.path(name), &bytes));
+        if let Err(error) = result {
+            log::error!("could not save {name}: {error}");
+        }
+    }
+}
+
+/// Writes through a temporary file, so a crash never leaves half a file behind.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, bytes)?;
+    fs::rename(&temporary, path)
+}
+
+fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return T::default(),
+        Err(error) => {
+            log::error!("could not read {}: {error}", path.display());
+            return T::default();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        log::error!("{} is damaged: {error}", path.display());
+        // Keep the damaged file, because the next save would otherwise overwrite it.
+        let _ = fs::rename(path, path.with_extension("damaged"));
+        T::default()
+    })
+}
+
+fn default_root() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+    } else {
+        PathBuf::from(std::env::var_os("HOME")?).join(".local/share")
+    };
+    Some(base.join("RustySearch"))
+}
+
+#[cfg(test)]
+pub(crate) fn temporary_store(name: &str) -> Store {
+    let root = std::env::temp_dir().join(format!("rustysearch-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    Store::at(root).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_dark_and_webview2() {
+        let settings = temporary_store("defaults").settings();
+        assert_eq!(settings.theme, Theme::Dark);
+        assert_eq!(settings.default_engine, EngineKind::WebView2);
+    }
+
+    #[test]
+    fn settings_survive_a_round_trip_and_missing_fields() {
+        let store = temporary_store("settings");
+        let settings = Settings {
+            default_engine: EngineKind::Servo,
+            sleep_after: 0,
+            ..Settings::default()
+        };
+        store.save_settings(&settings);
+        assert_eq!(store.settings(), settings);
+
+        fs::write(store.path("settings.json"), r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(store.settings().theme, Theme::Light);
+        assert!(store.settings().block_ads);
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside() {
+        let store = temporary_store("damaged");
+        fs::write(store.path("bookmarks.json"), "[{").unwrap();
+        assert!(store.bookmarks().is_empty());
+        assert!(store.path("bookmarks.damaged").exists());
+    }
+}

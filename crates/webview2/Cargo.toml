@@ -1,0 +1,29 @@
+[package]
+name = "rustysearch"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "A light web browser for Windows"
+
+[dependencies]
+bytemuck = "1"
+egui.workspace = true
+egui_software_backend = { version = "0.0.3", default-features = false, features = ["std"] }
+env_logger = { version = "0.11", default-features = false }
+log.workspace = true
+rustysearch-core.workspace = true
+softbuffer = "0.4.8"
+winit.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_WinRT",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"

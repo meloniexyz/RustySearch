@@ -1,0 +1,33 @@
+[package]
+name = "rustysearch-servo"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "RustySearch on the Servo engine"
+
+[features]
+# Audio and video through GStreamer. Needs the GStreamer development files at build time.
+media = ["servo/media-gstreamer"]
+
+[dependencies]
+cookie = "0.18"
+egui.workspace = true
+egui_glow.workspace = true
+env_logger = { version = "0.11", default-features = false }
+euclid = "0.22"
+glow = "0.17"
+log.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+rustysearch-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+servo = { version = "=0.9.0", default-features = false, features = ["aws-lc-rs", "bundled", "clipboard", "harfrust", "js_jit", "webgl"] }
+url.workspace = true
+winit.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rfd = "0.17"
+servo = { version = "=0.9.0", default-features = false, features = ["no-wgl"] }
+
+[build-dependencies]
+winresource = "0.1"

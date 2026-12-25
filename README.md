@@ -1,3 +1,95 @@
 # RustySearch
 
-A light web browser for Windows, written in Rust.
+A light web browser for Windows, written in Rust. It can run on two web engines:
+
+- **WebView2**, the engine that comes with Windows. Sites work as they do in Edge.
+- **Servo**, an engine written in Rust. It is still young, so some sites do not work.
+
+Only one engine runs at a time. Switching restarts the browser on the other one, and your tabs and
+cookies come along.
+
+## Installing
+
+`RustySearchSetup.exe` installs for your Windows account and needs no administrator. Running a newer one
+updates RustySearch and keeps your data. Uninstall it from Windows Settings, which also offers to delete
+your data.
+
+The first start opens a short setup: bring bookmarks and preferences from Brave, Chrome, Edge, Firefox,
+Opera or Vivaldi, then pick a theme, a colour and an engine. Settings can open it again. Firefox writes
+the copy that RustySearch reads about once a day, so its very latest bookmarks can be missing.
+
+## What it does
+
+- Tabs in the title bar, one address bar for addresses and searches, and a sidebar for bookmarks
+- A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
+- Background tabs go to sleep after 15 minutes, which frees their memory
+- Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
+- Updates itself from this repository's releases when you close it. Settings can turn that off
+- Settings for the default engine, search engine, theme, sleep time and reopening tabs
+
+## Known limits
+
+- **YouTube needs WebView2.** Servo 0.9 has no Media Source Extensions, which YouTube uses to play
+  videos. Plain video files are a different matter and do not need them.
+- Switching engine reloads every tab, so text typed into a form is lost.
+- Some sites tie a sign-in to the browser it was made in, and will ask you to sign in again.
+- A sleeping tab loses its back and forward history.
+- The ad blocker's filters are updated with RustySearch. YouTube changes often, so an ad
+  can get through until then.
+
+## Keys
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close tab, reopen closed tab |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1 to 9 | Move between tabs |
+| Ctrl+L or Alt+D | Go to the address bar |
+| Ctrl+R or F5 | Reload |
+| Alt+Left, Alt+Right | Back, forward |
+| Ctrl+D | Bookmark the page |
+| Ctrl+B | Show or hide the bookmarks sidebar |
+| Ctrl+, | Settings |
+| F11 | Full screen |
+
+## Building
+
+The WebView2 program needs only Rust and the Visual Studio C++ build tools:
+
+```
+cargo run --release
+```
+
+It blocks ads once uBlock Origin Lite is next to it:
+
+```
+scripts\get-ublock.ps1 -Output target\release\ublock
+```
+
+Servo is a separate program in its own folder, because it is large and brings many libraries. It also
+needs LLVM and GStreamer, and the first build takes an hour or more. The steps are in
+[`build.yml`](.github/workflows/build.yml), which builds both and packs them as
+`RustySearch-installer`, with [Inno Setup](https://jrsoftware.org/isinfo.php).
+
+## Releasing
+
+Raise `version` in [`Cargo.toml`](Cargo.toml) and merge to `main`. The build then publishes the installer
+as a release, and installed copies download it within six hours. They check its SHA-256 and install it the
+next time RustySearch closes. A merge that leaves the version alone publishes nothing.
+
+## How it fits together
+
+| Folder | Contents |
+| --- | --- |
+| `crates/core` | The window, interface, tabs, settings, and the `Engine` trait both engines implement |
+| `crates/webview2` | `rustysearch.exe`, the program you start |
+| `crates/servo` | `rustysearch-servo.exe`, started by the other one when you pick Servo |
+| `installer` | The installer and its pictures |
+
+[uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home) is a separate program by Raymond Hill,
+under the GPLv3. The installer puts an unchanged copy of it, with its licence, in the `ublock` folder.
+
+Everything is saved in `%LOCALAPPDATA%\RustySearch`. When you switch engine, cookies pass through a file
+that is encrypted for your Windows account and deleted as soon as it has been read. Servo itself keeps
+its cookies in a plain file in that folder.
+
+`crates/servo/src/keyutils.rs` comes from Servo and is under the Mozilla Public License 2.0.
