@@ -897,7 +897,7 @@ fn updates(
         Status::UpToDate => "This is the newest version.".into(),
         Status::Failed => "Could not look for updates just now.".into(),
         Status::Ready(installer) => {
-            format!("Version {} is ready to install.", installer.version)
+            format!("Version {} is ready.", installer.version)
         }
     };
     setting(ui, palette, &title, &note, |ui| {
@@ -913,8 +913,7 @@ fn updates(
             }
         }
     });
-    let note =
-        "Downloads new versions in the background, and installs them when you close RustySearch.";
+    let note = "Downloads new versions while RustySearch is open, and installs them the next time you open it.";
     setting(ui, palette, "Update automatically", note, |ui| {
         ui.checkbox(&mut changed.auto_update, "");
     });

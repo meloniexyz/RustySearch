@@ -24,7 +24,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Background tabs go to sleep after 15 minutes, which frees their memory
 - Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
-- Updates itself from this repository's releases when you close it. Settings can turn that off
+- Updates itself from this repository's releases when you open it. Settings can turn that off
 - Settings for the default engine, search engine, theme, sleep time and reopening tabs
 
 ## Known limits
@@ -73,8 +73,8 @@ needs LLVM and GStreamer, and the first build takes an hour or more. The steps a
 ## Releasing
 
 Raise `version` in [`Cargo.toml`](Cargo.toml) and merge to `main`. The build then publishes the installer
-as a release, and installed copies download it within six hours. They check its SHA-256 and install it the
-next time RustySearch closes. A merge that leaves the version alone publishes nothing.
+as a release, and installed copies download it within six hours of use. They check its SHA-256 and install
+it the next time RustySearch is opened. A merge that leaves the version alone publishes nothing.
 
 ## How it fits together
 

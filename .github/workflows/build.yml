@@ -6,40 +6,57 @@ permissions:
   contents: read
   actions: read
 jobs:
-  build:
+  windows:
+    name: WebView2 build
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release
+      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
+        shell: pwsh
       - uses: actions/upload-artifact@v4
-        with: { name: new, path: target/release/rustysearch.exe }
-  measure:
-    needs: build
+        with:
+          name: webview2-program
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
+  package:
+    needs: windows
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: new, path: app/new }
+        with: { name: webview2-program, path: dist/RustySearch }
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: app/old, run-id: 51659483794, github-token: '${{ github.token }}' }
+        with: { name: servo-program, path: dist/RustySearch/servo, run-id: 51693341514, github-token: '${{ github.token }}' }
       - shell: pwsh
         run: |
-          Copy-Item app/old/ublock app/new/ublock -Recurse
-          Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern bool ShowWindow(IntPtr h,int c);[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);}'
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $s=Start-Process python -PassThru -ArgumentList '-m','http.server','9335','--bind','127.0.0.1','--directory','preview-site'
-          function Shot($n){ $a=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $a.Width,$a.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg); "SHOT $n " + [Convert]::ToBase64String($m.ToArray()) }
-          foreach ($v in 'old','new','old','new') { foreach ($p in 'blank','plain','asian') {
-            $env:RUSTYSEARCH_DATA="$PWD\data-$v-$p"; mkdir $env:RUSTYSEARCH_DATA -Force | Out-Null
-            Set-Content "$env:RUSTYSEARCH_DATA/settings.json" '{"welcomed":true}'
-            $b= if ($p -eq 'blank') { Start-Process "app/$v/rustysearch.exe" -PassThru } else { Start-Process "app/$v/rustysearch.exe" "http://127.0.0.1:9335/$p.html" -PassThru }
-            Start-Sleep 5; $b.Refresh(); $null=[W]::ShowWindow($b.MainWindowHandle,3); $null=[W]::SetForegroundWindow($b.MainWindowHandle); Start-Sleep 1
-            foreach ($x in 300,500,700) { $null=[W]::SetCursorPos($x,58); Start-Sleep -Milliseconds 300 }
-            Start-Sleep 3
-            $r=Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($b.Id)"
-            "RESULT {0} {1}: memory {2:N1} MB, private {3:N1} MB" -f $v,$p,($r.WorkingSetPrivate/1MB),($r.PrivateBytes/1MB)
-            Shot "$v-$p"
-            $null=$b.CloseMainWindow(); if(-not $b.WaitForExit(8000)){ $b.Kill() }; Start-Sleep 1 } }
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" /Odist installer\rustysearch.iss
+      - uses: actions/upload-artifact@v4
+        with: { name: setup, path: dist/RustySearchSetup.exe }
+  try:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [update]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: setup, path: dist }
+      - shell: pwsh
+        run: ./scripts/try-${{ matrix.what }}.ps1 -Installer dist/RustySearchSetup.exe -Output try/${{ matrix.what }}
+      - name: Show screens
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem try -Recurse -Filter *.png) {
+            $i=[Drawing.Image]::FromFile($f.FullName); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
+            "SHOT $($f.BaseName) " + [Convert]::ToBase64String($m.ToArray())
+          }
