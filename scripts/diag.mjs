@@ -10,9 +10,11 @@ const send=(method,params={})=>new Promise(d=>{wait.set(++id,d);ws.send(JSON.str
 const look=`(()=>{const d=Object.getOwnPropertyDescriptor(window,'ytInitialPlayerResponse');const before=d?(d.get?'getter':('value:'+typeof d.value+(d.configurable?'':' fixed'))):'none';
 window.ytInitialPlayerResponse={adPlacements:[1]};const html=document.documentElement.outerHTML;
 return {url:location.href,ready:document.readyState,title:document.title,before,ads:window.ytInitialPlayerResponse.adPlacements?.length??0,inHtml:html.split('ytInitialPlayerResponse').length-1,size:html.length,nav:performance.getEntriesByType('navigation')[0]?.type,sw:!!navigator.serviceWorker?.controller,tt:!!window.trustedTypes,proc:performance.timeOrigin|0}})()`;
+const early=process.argv[4]==='early';
+if(early){for(let k=0;k<3;k++){const v=(await send('Runtime.evaluate',{expression:look,returnByValue:true})).result?.value;console.log('RESULT start='+process.argv[3]+' early '+(v?.ads===0?'blocked':'ads')+' '+JSON.stringify(v));await sleep(1000)}}
 await send('Runtime.enable');await send('Debugger.enable');
 for(let r=0;r<Number(process.argv[2]);r++){
- await sleep(r?3500:2500);
+ await sleep(early&&!r?0:Number(process.argv[5]));
  const v=(await send('Runtime.evaluate',{expression:look,returnByValue:true})).result?.value;
  console.log('RESULT start='+process.argv[3]+' visit='+r+' '+(v?.ads===0?'BLOCKED':'ADS')+' '+JSON.stringify(v)+' ctx='+ctx.length+':'+[...new Set(ctx)].join(',')+' scripts='+scripts.join(','));
  await send('Page.reload');
