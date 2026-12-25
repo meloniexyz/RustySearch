@@ -18,7 +18,7 @@ use crate::store::{Bookmark, Settings, Store, Theme};
 use crate::tabs::Tabs;
 use crate::theme::{self, Palette};
 use crate::ui::{self, Action, Editing, View};
-use crate::update::{self, Installer, Status, Then, Updater};
+use crate::update::{self, Installer, Status, Updater};
 use crate::welcome::Welcome;
 use crate::{import, omnibox, platform};
 
@@ -73,9 +73,10 @@ pub fn run(kind: EngineKind, make: MakeParts) {
     };
     if !args.switched
         && args.url.is_none()
-        && let Some(installer) = update::left_over(&store)
+        && store.settings().auto_update
+        && let Some(installer) = update::waiting(&store)
     {
-        match installer.start(Then::Open) {
+        match installer.start(false) {
             Ok(()) => return,
             Err(error) => log::error!("could not start the update: {error}"),
         }
@@ -102,8 +103,8 @@ pub fn run(kind: EngineKind, make: MakeParts) {
     let install = app.install.take();
     drop(app);
     instance.release();
-    if let Some((installer, then)) = install
-        && let Err(error) = installer.start(then)
+    if let Some(installer) = install
+        && let Err(error) = installer.start(true)
     {
         log::error!("could not start the update: {error}");
     }
@@ -127,8 +128,8 @@ struct App {
     browser: Option<Browser>,
     /// The engine to start after this program ends.
     next: Option<EngineKind>,
-    /// The update to install after this program ends.
-    install: Option<(Installer, Then)>,
+    /// The update to install after this program ends, if the user asked for that.
+    install: Option<Installer>,
 }
 
 impl ApplicationHandler for App {
@@ -184,9 +185,7 @@ impl App {
             && leaving.ready
         {
             self.next = leaving.switch_to;
-            if let (None, Some(Status::Ready(installer))) = (self.next, &browser.update) {
-                self.install = Some((installer.clone(), browser.after_update));
-            }
+            self.install = browser.install.clone();
             event_loop.exit();
         }
     }
@@ -224,7 +223,8 @@ struct Browser {
     /// Not set in a copy that was not installed.
     updater: Option<Updater>,
     update: Option<Status>,
-    after_update: Then,
+    /// The update to install once this is closed, which takes a click on its button.
+    install: Option<Installer>,
     update_check_at: Option<Instant>,
 
     other_installed: bool,
@@ -328,7 +328,7 @@ impl Browser {
             notice: None,
             leaving: None,
             update: None,
-            after_update: Then::StayClosed,
+            install: None,
             update_check_at,
             updater,
             other_installed: launch::program(app.kind.other()).is_some(),
@@ -609,8 +609,10 @@ impl Browser {
                 }
             }
             Action::InstallUpdate => {
-                self.after_update = Then::OpenWithTabs;
-                self.leave(None);
+                if let Some(Status::Ready(installer)) = &self.update {
+                    self.install = Some(installer.clone());
+                    self.leave(None);
+                }
             }
         }
         self.window.request_redraw();

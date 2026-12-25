@@ -1,6 +1,6 @@
 //! Finds a newer RustySearch on GitHub, downloads its installer, and starts it.
 //!
-//! The installer replaces the program's files, so it only runs while RustySearch is closed.
+//! Updates install when RustySearch is opened. Closing it leaves nothing running.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -129,8 +129,8 @@ pub fn open_after_installing(store: &Store) -> io::Result<()> {
     fs::write(folder(store).join("open"), "")
 }
 
-/// An installer from an earlier run that never got its turn, for example because Windows shut down.
-pub fn left_over(store: &Store) -> Option<Installer> {
+/// An installer that was downloaded while RustySearch was open before.
+pub fn waiting(store: &Store) -> Option<Installer> {
     installed().then(|| newest(&folder(store))).flatten()
 }
 
@@ -146,29 +146,19 @@ fn newest(folder: &Path) -> Option<Installer> {
         .max_by_key(|installer| installer.version)
 }
 
-/// What the installer does with RustySearch when it is done.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Then {
-    StayClosed,
-    Open,
-    OpenWithTabs,
-}
-
 impl Installer {
-    /// Starts the installer, which waits until RustySearch is closed. It shows its progress only
-    /// when somebody is waiting for RustySearch to open.
-    pub fn start(&self, then: Then) -> io::Result<()> {
+    /// Starts the installer, which waits until RustySearch is closed and opens it when it is done.
+    /// `tabs` brings the tabs back whatever the settings say.
+    pub fn start(&self, tabs: bool) -> io::Result<()> {
         // Under another name it is never started a second time, so an installer that fails cannot
         // keep RustySearch from opening.
         let path = self.path.with_file_name("started.exe");
         fs::rename(&self.path, &path)?;
         let mut command = Command::new(path);
-        command.args(["/SUPPRESSMSGBOXES", "/NORESTART"]);
-        command.args(match then {
-            Then::StayClosed => ["/VERYSILENT"].as_slice(),
-            Then::Open => &["/SILENT", "/OPEN=1"],
-            Then::OpenWithTabs => &["/SILENT", "/OPEN=1", "/TABS=1"],
-        });
+        command.args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/OPEN=1"]);
+        if tabs {
+            command.arg("/TABS=1");
+        }
         command.spawn().map(drop)
     }
 }
