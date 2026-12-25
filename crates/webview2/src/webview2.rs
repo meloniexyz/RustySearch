@@ -16,13 +16,13 @@ use rustysearch_core::{
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    BrowserExtensionEnableCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
@@ -48,6 +48,9 @@ const BLOCKER_NAME: &str = "uBlock Origin Lite";
 /// us when they are ready: only a page of the ad blocker could, and WebView2 crashes after closing
 /// one.
 const BLOCKER_SETUP: Duration = Duration::from_secs(3);
+
+/// Lets the graphics card decode YouTube's videos.
+const YOUTUBE: &str = include_str!("youtube.js");
 
 /// What a page does as soon as it exists.
 enum Start {
@@ -424,12 +427,29 @@ impl Inner {
             self.export_from(&page);
             return Ok(());
         }
+        let inner = self.clone();
+        let webview = page.webview.clone();
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+            move |result, _| {
+                report("add the script for YouTube", result);
+                // The tab may have been closed in the meantime.
+                match inner.page(tab) {
+                    Some(page) => inner.open_first(tab, &page, start),
+                    None => Ok(()),
+                }
+            },
+        ));
+        unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(YOUTUBE), &handler) }
+    }
+
+    /// Opens the first address of a page, once the ad blocker is there.
+    fn open_first(self: &Rc<Self>, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
         let first = {
             let mut blocker = self.blocker.borrow_mut();
             match &mut *blocker {
                 Blocker::Loaded(_) => {
                     drop(blocker);
-                    return self.begin(tab, &page, start);
+                    return self.begin(tab, page, start);
                 }
                 Blocker::Loading(waiting) => {
                     waiting.push((tab, start));
@@ -442,7 +462,7 @@ impl Inner {
             }
         };
         if first {
-            self.load_blocker(&page);
+            self.load_blocker(page);
         }
         Ok(())
     }
