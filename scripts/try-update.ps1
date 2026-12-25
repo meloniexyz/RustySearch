@@ -1,5 +1,5 @@
-# Lets an installed RustySearch update itself from a server on this machine: when it is closed, when
-# Windows went down before that, and while somebody opens it in the middle of an update.
+# Lets an installed RustySearch update itself from a server on this machine. Closing it has to leave
+# nothing running, and the update has to wait until it is opened again.
 param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Output
@@ -36,6 +36,12 @@ function Wait-Until($What, $Seconds, [scriptblock]$Check) {
     throw "waited $Seconds seconds, but not: $What"
 }
 function Get-Browser($Name = 'rustysearch') { Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
+# RustySearch and the web engine's processes that belong to it.
+function Get-Running {
+    Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -like 'rustysearch*' -or ($_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -like "*$env:RUSTYSEARCH_DATA*")
+    }
+}
 function Test-Installing {
     $mutex = $null
     $found = [Threading.Mutex]::TryOpenExisting('Local\RustySearch.Setup', [ref]$mutex)
@@ -72,7 +78,7 @@ try {
     Start-Sleep 2
     if (Test-Installing) { throw 'the damaged download was started' }
 
-    # Closing RustySearch installs the update, and leaves it closed.
+    # Closing RustySearch ends everything, and installs nothing.
     Publish (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLower()
     $browser = Start-Browser 'close'
     Wait-Until 'The update is downloaded' 90 { Test-Path $ready }
@@ -80,33 +86,33 @@ try {
     Save-Screen 'update-1-ready'
     Remove-Item $marker
     $null = $browser.CloseMainWindow()
-    Wait-Until 'The update starts when RustySearch closes' 20 { Test-Installing }
-    Wait-Until 'The update is done' 120 { -not (Test-Installing) }
-    if (-not (Test-Path $marker)) { throw 'the update did not replace the files' }
-    if (Get-Browser) { throw 'RustySearch opened by itself' }
+    Wait-Until 'Everything ends when RustySearch closes' 20 { -not (Get-Running) }
+    for ($second = 0; $second -lt 20; $second++) {
+        if (Test-Installing) { throw 'closing RustySearch installed the update' }
+        if (Get-Running) { throw 'RustySearch started something after it was closed' }
+        Start-Sleep 1
+    }
+    if ((Test-Path $marker) -or -not (Test-Path $ready)) { throw 'the update did not wait' }
 
-    # Windows went down with an update waiting: the next start installs it first, and then opens.
-    $browser = Start-Browser 'killed'
-    Wait-Until 'The update is downloaded again' 90 { Test-Path $ready }
-    $browser.Kill()
-    $browser.WaitForExit()
-    Remove-Item $marker
+    # With updates turned off, a waiting one is left alone.
+    [IO.File]::WriteAllText("$env:RUSTYSEARCH_DATA\settings.json", '{"welcomed":true,"auto_update":false}')
+    $browser = Start-Browser 'off'
+    Wait-Until 'RustySearch opens without updating' 20 { Get-Browser }
+    if ((Test-Installing) -or -not (Test-Path $ready)) { throw 'the update was installed although updates are off' }
+    $null = $browser.CloseMainWindow()
+    if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close' }
+    [IO.File]::WriteAllText("$env:RUSTYSEARCH_DATA\settings.json", '{"welcomed":true}')
+
+    # Opening RustySearch installs the update first. Opening it again meanwhile changes nothing.
     $browser = Start-Browser 'next'
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch opened without installing the update' }
-    Wait-Until 'The waiting update starts' 20 { Test-Installing }
-    Start-Sleep 3
-    Save-Screen 'update-2-installing'
-    Wait-Until 'RustySearch opens after the update' 120 { Get-Browser }
-    if (-not (Test-Path $marker)) { throw 'the waiting update did not replace the files' }
-    Wait-Until 'The installer ends' 30 { -not (Test-Installing) }
-
-    # Somebody opens RustySearch while the update runs.
-    Wait-Until 'The update is downloaded once more' 90 { Test-Path $ready }
-    $null = (Get-Browser).CloseMainWindow()
-    Wait-Until 'The update starts' 20 { Test-Installing }
+    Wait-Until 'The update starts when RustySearch is opened' 20 { Test-Installing }
     $browser = Start-Browser 'early'
     if (-not $browser.WaitForExit(5000)) { throw 'RustySearch got in the way of the update' }
-    Wait-Until 'RustySearch opens when it can' 120 { Get-Browser }
+    Start-Sleep 2
+    Save-Screen 'update-2-installing'
+    Wait-Until 'RustySearch opens after the update' 120 { Get-Browser }
+    if (-not (Test-Path $marker)) { throw 'the update did not replace the files' }
     Wait-Until 'The installer ends' 30 { -not (Test-Installing) }
 
     # The button in RustySearch asks for its tabs back, which also has to reach the other engine.
