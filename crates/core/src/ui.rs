@@ -27,12 +27,18 @@ const TAB_WIDTH: std::ops::RangeInclusive<f32> = 64.0..=220.0;
 const WINDOW_BUTTON_WIDTH: f32 = 46.0;
 /// Always left free next to the tabs, to drag the window by.
 const DRAG_WIDTH: f32 = 48.0;
+/// How long the other tabs take to make room for a dragged one, in seconds.
+const MAKE_ROOM: f32 = 0.1;
+/// Time between two steps when a tab is dragged past the end of a full strip, in seconds.
+const SCROLL_STEP: f64 = 0.2;
 
 #[derive(Debug, PartialEq)]
 pub enum Action {
     NewTab,
     SelectTab(TabId),
     CloseTab(TabId),
+    /// Put a tab at this position.
+    MoveTab(TabId, usize),
     /// Go to an address or search, from the text as typed.
     Go(String),
     Open(String),
@@ -86,6 +92,15 @@ impl View<'_> {
     }
 }
 
+/// A tab on its way to another place in the strip.
+struct Drag {
+    tab: TabId,
+    /// Where the pointer holds the tab, as a part of its width.
+    grip: f32,
+    /// When the strip may scroll again, in egui's time.
+    scroll_at: f64,
+}
+
 /// Text being edited, which has to survive between frames.
 #[derive(Default)]
 pub struct Editing {
@@ -99,6 +114,7 @@ pub struct Editing {
     first_tab: usize,
     /// The tab and tab count the strip was last scrolled for.
     strip_seen: (TabId, usize),
+    drag: Option<Drag>,
     /// Where the strip has something to click. The rest of it drags the window.
     pub strip_controls: Vec<Rect>,
     /// Set while the setup covers the whole window.
@@ -235,17 +251,67 @@ fn tab_strip(
     }
     editing.first_tab = editing.first_tab.min(count - visible);
 
-    let mut x = left;
-    for tab in view.tabs.iter().skip(editing.first_tab).take(visible) {
+    // While a tab is dragged, the strip already shows the order that letting go would give.
+    let mut order: Vec<&Tab> = view.tabs.iter().collect();
+    let mut held = None;
+    if let Some(drag) = &mut editing.drag
+        && let Some(from) = order.iter().position(|tab| tab.id == drag.tab)
+        && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
+    {
+        let x = pointer.x - drag.grip * width;
+        let last = left + (visible - 1) as f32 * width;
+        let first = if x < left - 4.0 {
+            editing.first_tab.saturating_sub(1)
+        } else if x > last + 4.0 {
+            (editing.first_tab + 1).min(count - visible)
+        } else {
+            editing.first_tab
+        };
+        if first != editing.first_tab {
+            let now = ui.input(|input| input.time);
+            if now >= drag.scroll_at {
+                editing.first_tab = first;
+                drag.scroll_at = now + SCROLL_STEP;
+            }
+            let wait = std::time::Duration::from_secs_f64(drag.scroll_at - now);
+            ui.ctx().request_repaint_after(wait);
+        }
+        let x = x.clamp(left, last);
+        let to = editing.first_tab + ((x - left) / width).round() as usize;
+        let tab = order.remove(from);
+        order.insert(to, tab);
+        held = Some((tab, x, to));
+    }
+
+    let shown = editing.first_tab..editing.first_tab + visible;
+    let mut places = Vec::with_capacity(visible);
+    for (slot, tab) in order.iter().enumerate() {
+        let mut place = slot as f32;
+        if let Some((held, ..)) = held {
+            place = ui
+                .ctx()
+                .animate_value_with_time(place_id(tab), place, MAKE_ROOM);
+            if held.id == tab.id {
+                continue;
+            }
+        }
+        if shown.contains(&slot) {
+            places.push((*tab, left + (place - shown.start as f32) * width));
+        }
+    }
+    // The dragged tab comes last, so that it is on top.
+    places.extend(held.map(|(tab, x, _)| (tab, x)));
+
+    for (tab, x) in places {
         let rect = Rect::from_min_max(pos2(x, strip.top() + 6.0), pos2(x + width, strip.bottom()));
-        x += width;
+        let held = held.filter(|(held, ..)| held.id == tab.id);
         controls.push(rect);
         let lead = match tab {
             Tab { audio: true, .. } => Lead::Icon(Icon::Sound),
             Tab { awake: false, .. } if !tab.is_blank() => Lead::Icon(Icon::Moon),
             _ => Lead::Letter,
         };
-        let selected = tab.id == active && !view.settings_open;
+        let selected = held.is_some() || tab.id == active && !view.settings_open;
         let result = ui
             .push_id(tab.id, |ui| {
                 item(
@@ -259,19 +325,46 @@ fn tab_strip(
                 )
             })
             .inner;
-        if result.removed || result.middle_clicked {
+        if let Some((_, _, to)) = held {
+            if !result.dragged {
+                editing.drag = None;
+                // Escape also ends a drag, and leaves the tab where it was.
+                let dropped = ui.input(|input| input.pointer.primary_released());
+                if dropped && view.tabs.iter().nth(to).is_some_and(|at| at.id != tab.id) {
+                    actions.push(Action::MoveTab(tab.id, to));
+                }
+            }
+        } else if result.drag_started {
+            let origin = ui.input(|input| input.pointer.press_origin());
+            editing.drag = origin.map(|origin| Drag {
+                tab: tab.id,
+                grip: ((origin.x - rect.left()) / width).clamp(0.0, 1.0),
+                scroll_at: 0.0,
+            });
+            // Forget where the tabs were in an earlier drag.
+            for (slot, tab) in view.tabs.iter().enumerate() {
+                ui.ctx()
+                    .animate_value_with_time(place_id(tab), slot as f32, 0.0);
+            }
+            actions.push(Action::SelectTab(tab.id));
+        } else if result.removed || result.middle_clicked {
             actions.push(Action::CloseTab(tab.id));
         } else if result.clicked {
             actions.push(Action::SelectTab(tab.id));
         }
     }
 
-    let button = Rect::from_min_size(pos2(x + 6.0, strip.top() + 8.0), new_tab);
+    let end = left + visible as f32 * width;
+    let button = Rect::from_min_size(pos2(end + 6.0, strip.top() + 8.0), new_tab);
     controls.push(button);
     if icon_button_at(ui, palette, button, Icon::Plus, "New tab", true).clicked() {
         actions.push(Action::NewTab);
     }
     editing.strip_controls = controls;
+}
+
+fn place_id(tab: &Tab) -> Id {
+    Id::new(("tab place", tab.id))
 }
 
 /// Minimise, maximise and close, at the right end of the strip. Returns where they are.
@@ -416,6 +509,8 @@ struct RowResult {
     clicked: bool,
     middle_clicked: bool,
     removed: bool,
+    drag_started: bool,
+    dragged: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -441,10 +536,15 @@ fn item(
     remove: Option<&str>,
 ) -> RowResult {
     let selected = shape == Shape::Tab { selected: true };
-    let response = ui.interact(rect, ui.id().with("item"), Sense::click());
+    let sense = match shape {
+        Shape::Row => Sense::click(),
+        Shape::Tab { .. } => Sense::click_and_drag(),
+    };
+    let response = ui.interact(rect, ui.id().with("item"), sense);
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, label));
 
-    let hovered = response.hovered() || ui.rect_contains_pointer(rect);
+    let dragging = ui.ctx().dragged_id().is_some();
+    let hovered = response.hovered() || !dragging && ui.rect_contains_pointer(rect);
     let painter = ui.painter_at(rect);
     let corners = match shape {
         Shape::Row => CornerRadius::same(6),
@@ -501,6 +601,8 @@ fn item(
         clicked: response.clicked(),
         middle_clicked: response.middle_clicked(),
         removed: false,
+        drag_started: response.drag_started_by(egui::PointerButton::Primary),
+        dragged: response.dragged(),
     };
     let mut text_right = rect.right() - 8.0;
     // On a narrow tab the cross would leave no room to click the tab itself.
@@ -970,4 +1072,171 @@ pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options
                 ui.selectable_value(value, *option, *name);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{SavedTab, Session};
+
+    /// The interface with `count` tabs, in a window 1000 points wide.
+    struct Strip {
+        context: egui::Context,
+        tabs: Tabs,
+        editing: Editing,
+        settings: Settings,
+        time: f64,
+    }
+
+    impl Strip {
+        fn new(count: usize) -> Self {
+            let tabs = (1..=count).map(|number| SavedTab {
+                title: String::new(),
+                url: number.to_string(),
+            });
+            let mut strip = Self {
+                context: egui::Context::default(),
+                tabs: Tabs::restore(Session {
+                    tabs: tabs.collect(),
+                    active: 0,
+                }),
+                editing: Editing::default(),
+                settings: Settings::default(),
+                time: 0.0,
+            };
+            strip.frame(Vec::new());
+            strip
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let view = View {
+                engine: EngineKind::WebView2,
+                other_installed: false,
+                settings: &self.settings,
+                tabs: &self.tabs,
+                bookmarks: &[],
+                settings_open: false,
+                fullscreen: false,
+                maximized: false,
+                leaving: None,
+                notice: None,
+                update: None,
+                memory: None,
+            };
+            let mut actions = Vec::new();
+            let editing = &mut self.editing;
+            let _ = self.context.run_ui(input, |ui| {
+                actions.extend(show(ui, &view, editing, &mut |_, _| {}));
+            });
+            for action in actions {
+                match action {
+                    Action::SelectTab(id) => self.tabs.select(id),
+                    Action::MoveTab(id, index) => self.tabs.move_to(id, index),
+                    Action::CloseTab(id) => self.tabs.close(id),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+
+        fn point(&mut self, x: f32) {
+            self.frame(vec![egui::Event::PointerMoved(pos2(x, 25.0))]);
+        }
+
+        fn button(&mut self, x: f32, pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton {
+                pos: pos2(x, 25.0),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+
+        fn hold(&mut self, from: f32, to: f32) {
+            self.point(from);
+            self.button(from, true);
+            self.point((from + to) / 2.0);
+            self.point(to);
+        }
+
+        fn order(&self) -> String {
+            let urls: Vec<_> = self.tabs.iter().map(|tab| tab.url.as_str()).collect();
+            urls.join(" ")
+        }
+    }
+
+    // Three tabs fill the room at their full width, so they start at 8, 228 and 448.
+
+    #[test]
+    fn dragging_moves_a_tab_and_selects_it() {
+        let mut strip = Strip::new(3);
+        strip.hold(300.0, 540.0);
+        assert_eq!(strip.order(), "1 2 3", "nothing moves before the drop");
+        assert_eq!(strip.tabs.active().url, "2");
+        strip.button(540.0, false);
+        assert_eq!(strip.order(), "1 3 2");
+
+        strip.hold(500.0, -40.0);
+        strip.button(-40.0, false);
+        assert_eq!(strip.order(), "2 1 3");
+        assert_eq!(strip.tabs.active().url, "2");
+    }
+
+    #[test]
+    fn a_small_move_is_a_click() {
+        let mut strip = Strip::new(3);
+        strip.hold(300.0, 303.0);
+        strip.button(303.0, false);
+        assert_eq!(strip.order(), "1 2 3");
+        assert_eq!(strip.tabs.active().url, "2");
+        assert!(strip.editing.drag.is_none());
+    }
+
+    #[test]
+    fn escape_puts_the_tab_back() {
+        let mut strip = Strip::new(3);
+        strip.hold(100.0, 540.0);
+        strip.frame(vec![egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        strip.point(560.0);
+        strip.button(560.0, false);
+        assert_eq!(strip.order(), "1 2 3");
+        assert!(strip.editing.drag.is_none());
+    }
+
+    #[test]
+    fn a_tab_that_closes_while_dragged_is_let_go() {
+        let mut strip = Strip::new(3);
+        strip.hold(100.0, 540.0);
+        strip.tabs.close(strip.tabs.active().id);
+        strip.point(300.0);
+        strip.button(300.0, false);
+        assert_eq!(strip.order(), "2 3");
+        strip.hold(100.0, 330.0);
+        strip.button(330.0, false);
+        assert_eq!(strip.order(), "3 2");
+    }
+
+    #[test]
+    fn a_full_strip_scrolls_along() {
+        let mut strip = Strip::new(30);
+        strip.hold(40.0, 990.0);
+        for _ in 0..200 {
+            strip.point(990.0);
+        }
+        strip.button(990.0, false);
+        assert_eq!(strip.tabs.iter().last().unwrap().url, "1");
+        assert_eq!(strip.tabs.active().url, "1");
+    }
 }

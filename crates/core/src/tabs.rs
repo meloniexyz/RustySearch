@@ -145,6 +145,21 @@ impl Tabs {
         self.select_index((self.active + offset) % count);
     }
 
+    /// Puts a tab at a new position. The active tab stays the same one.
+    pub fn move_to(&mut self, id: TabId, index: usize) {
+        let Some(from) = self.list.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let active = self.active().id;
+        let tab = self.list.remove(from);
+        self.list.insert(index.min(self.list.len()), tab);
+        self.active = self
+            .list
+            .iter()
+            .position(|tab| tab.id == active)
+            .expect("moving keeps every tab");
+    }
+
     /// Removes a tab. Closing the last one leaves an empty new tab.
     pub fn close(&mut self, id: TabId) {
         let Some(index) = self.list.iter().position(|tab| tab.id == id) else {
@@ -247,6 +262,19 @@ mod tests {
         tabs.select_index(usize::MAX);
         tabs.close(tabs.active().id);
         assert_eq!(tabs.active().url, "b");
+    }
+
+    #[test]
+    fn moving_keeps_the_active_tab() {
+        let mut tabs = three();
+        let first = tabs.iter().next().unwrap().id;
+        tabs.move_to(first, 2);
+        assert_eq!(urls(&tabs), ["b", "c", "a"]);
+        assert_eq!(tabs.active().url, "b");
+        tabs.move_to(tabs.active().id, usize::MAX);
+        assert_eq!(urls(&tabs), ["c", "a", "b"]);
+        assert_eq!(tabs.active().url, "b");
+        assert_eq!(tabs.session().active, 2);
     }
 
     #[test]
