@@ -13,6 +13,8 @@ use winit::window::Window;
 pub struct SoftwarePainter {
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
     renderer: EguiSoftwareRender,
+    /// How many rows the last frame needed.
+    rows: u32,
 }
 
 impl SoftwarePainter {
@@ -21,6 +23,8 @@ impl SoftwarePainter {
         Ok(Self {
             surface: softbuffer::Surface::new(&context, window).map_err(|e| e.to_string())?,
             renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra),
+            // The first frame colours the whole window, because a page takes a moment to show.
+            rows: u32::MAX,
         })
     }
 
@@ -48,11 +52,17 @@ impl Painter for SoftwarePainter {
     fn paint(
         &mut self,
         (width, height): (u32, u32),
+        rows: u32,
         pixels_per_point: f32,
         primitives: &[egui::ClippedPrimitive],
         textures: &egui::TexturesDelta,
         background: egui::Color32,
     ) {
+        // Every row takes memory several times over, so rows behind the page are left out, once they
+        // no longer hold something that was drawn before the page came.
+        let needed = rows.clamp(1, height);
+        let height = needed.max(self.rows).min(height);
+        self.rows = needed;
         let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
             return;
         };

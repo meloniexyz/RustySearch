@@ -489,8 +489,17 @@ impl Browser {
             .handle_platform_output(&self.window, output.platform_output);
         let scale = output.pixels_per_point;
         let primitives = context.tessellate(output.shapes, scale);
+        let page_rect = page_rect
+            .filter(|_| shows_page)
+            .map(|rect| to_pixels(rect, scale));
+        // Bookmarks next to the page go all the way down.
+        let rows = match page_rect {
+            Some(rect) if rect.x == 0 => rect.y as u32,
+            _ => size.height,
+        };
         self.painter.paint(
             (size.width, size.height),
+            rows,
             scale,
             &primitives,
             &output.textures_delta,
@@ -504,12 +513,11 @@ impl Browser {
         self.drawn_at = Instant::now();
         self.repaint_at = self.drawn_at.checked_add(delay);
 
-        if let Some(rect) = page_rect.filter(|_| shows_page) {
-            let rect = to_pixels(rect, scale);
-            if rect != self.page_rect {
-                self.page_rect = rect;
-                self.engine.set_page_rect(rect);
-            }
+        if let Some(rect) = page_rect
+            && rect != self.page_rect
+        {
+            self.page_rect = rect;
+            self.engine.set_page_rect(rect);
         }
         let controls = self.editing.strip_controls.iter();
         platform::set_title_bar(platform::TitleBar {

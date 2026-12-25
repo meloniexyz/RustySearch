@@ -5863,6 +5863,7 @@ dependencies = [
  "egui-winit",
  "log",
  "lz4_flex",
+ "memmap2",
  "serde",
  "serde_json",
  "sha2 0.11.3",

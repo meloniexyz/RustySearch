@@ -6,28 +6,40 @@ permissions:
   contents: read
   actions: read
 jobs:
-  github:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with: { name: new, path: target/release/rustysearch.exe }
+  measure:
+    needs: build
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: webview2-program, path: app, run-id: 51659411197, github-token: '${{ github.token }}' }
+        with: { name: new, path: app/new }
+      - uses: actions/download-artifact@v4
+        with: { name: webview2-program, path: app/old, run-id: 51659483794, github-token: '${{ github.token }}' }
       - shell: pwsh
         run: |
-          Set-Content app/unins000.exe ''
-          $env:RUST_LOG='info'
-          $env:RUSTYSEARCH_DATA="$PWD\data"; mkdir data,site | Out-Null
-          Set-Content data/settings.json '{"welcomed":true}'
-          # 1: the real API of a public project
-          $env:RUSTYSEARCH_UPDATES='https://api.github.com/repos/uBlockOrigin/uBOL-home/releases/latest'
-          $b=Start-Process app/rustysearch.exe -PassThru -RedirectStandardError api.txt; sleep 40; $b.Kill(); $b.WaitForExit()
-          "RESULT api: " + ((Get-Content api.txt | Select-String 'update') -join ' | ')
-          # 2: a real release file, behind GitHub's redirect
-          $r=Invoke-RestMethod $env:RUSTYSEARCH_UPDATES
-          $a=$r.assets | ? name -like '*.zip' | select -First 1
-          "RESULT asset: $($a.name) $($a.size) $($a.digest)"
-          @{tag_name='v99.0.0';assets=@(@{name='RustySearchSetup.exe';browser_download_url=$a.browser_download_url;digest=$a.digest})} | ConvertTo-Json -Depth 4 | Set-Content site/latest.json
-          $s=Start-Process python -PassThru -ArgumentList '-m','http.server','9335','--bind','127.0.0.1','--directory','site'
-          $env:RUSTYSEARCH_UPDATES='http://127.0.0.1:9335/latest.json'
-          $b=Start-Process app/rustysearch.exe -PassThru -RedirectStandardError dl.txt; sleep 45; $b.Kill(); $b.WaitForExit(); $s.Kill()
-          "RESULT download: " + ((Get-ChildItem data/update | % { "$($_.Name) $($_.Length)" }) -join ', ') + ' ' + ((Get-Content dl.txt | Select-String 'update') -join ' | ')
+          Copy-Item app/old/ublock app/new/ublock -Recurse
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern bool ShowWindow(IntPtr h,int c);[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);}'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $s=Start-Process python -PassThru -ArgumentList '-m','http.server','9335','--bind','127.0.0.1','--directory','preview-site'
+          function Shot($n){ $a=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $a.Width,$a.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $m=New-Object IO.MemoryStream; $i.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg); "SHOT $n " + [Convert]::ToBase64String($m.ToArray()) }
+          foreach ($v in 'old','new','old','new') { foreach ($p in 'blank','plain','asian') {
+            $env:RUSTYSEARCH_DATA="$PWD\data-$v-$p"; mkdir $env:RUSTYSEARCH_DATA -Force | Out-Null
+            Set-Content "$env:RUSTYSEARCH_DATA/settings.json" '{"welcomed":true}'
+            $b= if ($p -eq 'blank') { Start-Process "app/$v/rustysearch.exe" -PassThru } else { Start-Process "app/$v/rustysearch.exe" "http://127.0.0.1:9335/$p.html" -PassThru }
+            Start-Sleep 5; $b.Refresh(); $null=[W]::ShowWindow($b.MainWindowHandle,3); $null=[W]::SetForegroundWindow($b.MainWindowHandle); Start-Sleep 1
+            foreach ($x in 300,500,700) { $null=[W]::SetCursorPos($x,58); Start-Sleep -Milliseconds 300 }
+            Start-Sleep 3
+            $r=Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($b.Id)"
+            "RESULT {0} {1}: memory {2:N1} MB, private {3:N1} MB" -f $v,$p,($r.WorkingSetPrivate/1MB),($r.PrivateBytes/1MB)
+            Shot "$v-$p"
+            $null=$b.CloseMainWindow(); if(-not $b.WaitForExit(8000)){ $b.Kill() }; Start-Sleep 1 } }
