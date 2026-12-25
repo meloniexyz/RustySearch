@@ -24,6 +24,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Background tabs go to sleep after 15 minutes, which frees their memory
 - Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
+- On YouTube, lets the graphics card decode the video where it can, instead of the processor
 - Updates itself from this repository's releases when you open it. Settings can turn that off
 - Settings for the default engine, search engine, theme, sleep time and reopening tabs
 

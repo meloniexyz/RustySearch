@@ -2,7 +2,7 @@
 //
 // YouTube asks GitHub's machines to sign in before it plays a video, so this cannot watch an ad go
 // missing. It checks both things that remove one: the request to an ad host, and the ad list that
-// YouTube puts in its player data.
+// YouTube puts in its player data. It also checks that crates/webview2/src/youtube.js ran.
 const [port, wanted] = [process.argv[2], process.argv[3] === "on"];
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -42,6 +42,7 @@ const look = `(async () => {
     adHost: await reach("https://googleads.g.doubleclick.net/pagead/id"),
     otherHost: await reach("https://www.youtube.com/robots.txt"),
     adPlacements: window.ytInitialPlayerResponse.adPlacements?.length ?? 0,
+    hidesAv1: localStorage.getItem("rustysearch-hide-av1"),
   };
 })()`;
 
@@ -50,7 +51,7 @@ for (let second = 0; second < 10; second++) {
   last = await evaluate(look);
   const blocked = last && last.otherHost && !last.adHost && last.adPlacements === 0;
   const open = last && last.otherHost && last.adHost && last.adPlacements === 1;
-  if (wanted ? blocked : open) {
+  if ((wanted ? blocked : open) && last.hidesAv1) {
     console.log(`Ad blocking is ${wanted ? "on" : "off"} on YouTube:`, last);
     process.exit(0);
   }
