@@ -34,7 +34,10 @@ function evaluate(expression) {
   });
 }
 
+// The ad list may only be put there once the page has loaded. Before that, the ad blocker's script
+// would find it, and watch this one instead of the one that YouTube sets.
 const look = `(async () => {
+  if (!location.hostname.endsWith("youtube.com") || document.readyState !== "complete") return null;
   const reach = (url) => fetch(url, { mode: "no-cors" }).then(() => true, () => false);
   window.ytInitialPlayerResponse = { adPlacements: [1], playerAds: [1], adSlots: [1] };
   return {
@@ -47,7 +50,7 @@ const look = `(async () => {
 })()`;
 
 let last = null;
-for (let second = 0; second < 10; second++) {
+for (let second = 0; second < 30; second++) {
   last = await evaluate(look);
   const blocked = last && last.otherHost && !last.adHost && last.adPlacements === 0;
   const open = last && last.otherHost && last.adHost && last.adPlacements === 1;
