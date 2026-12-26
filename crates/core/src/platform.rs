@@ -71,10 +71,11 @@ mod imp {
         AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GWL_STYLE, GetCursorPos,
         GetWindowLongPtrW, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed, MB_ICONERROR, MB_OK,
         MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW, NCCALCSIZE_PARAMS,
-        SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOWNORMAL,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SMTO_ABORTIFHUNG, SW_RESTORE,
+        SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, TrackPopupMenu, WM_COPYDATA, WM_NCCALCSIZE, WM_NCHITTEST, WS_THICKFRAME,
+        TPM_RIGHTBUTTON, TrackPopupMenu, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST,
+        WS_THICKFRAME, WindowFromPoint,
     };
     use windows::core::{HSTRING, PCSTR, PCWSTR, w};
 
@@ -350,6 +351,13 @@ mod imp {
             let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
             let chosen = TrackPopupMenu(menu, flags, point.x, point.y, None, window, None);
             let _ = DestroyMenu(menu);
+            // The menu took the pointer away. Without this, a click at the same spot would be lost.
+            if GetCursorPos(&mut point).is_ok() && WindowFromPoint(point) == window {
+                let _ = ScreenToClient(window, &mut point);
+                let place = (point.y << 16) | (point.x & 0xffff);
+                let place = LPARAM(place as isize);
+                let _ = PostMessageW(Some(window), WM_MOUSEMOVE, WPARAM(0), place);
+            }
             usize::try_from(chosen.0).ok()?.checked_sub(1)
         }
     }

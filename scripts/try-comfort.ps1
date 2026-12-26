@@ -115,6 +115,7 @@ try {
 
     # Mute it, and find text while the address bar has the focus.
     Click 100 20 8
+    Wait-Until 'the menu opens again without moving the mouse' { [Pointer]::FindWindow('#32768', $null) -ne [IntPtr]::Zero }
     Send '{DOWN}{DOWN}{DOWN}{ENTER}'
     Save-Screen 'muted'
     Send '^l'
@@ -133,7 +134,7 @@ try {
     $null = $browser.CloseMainWindow()
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close' }
     if ($browser.ExitCode -ne 0) { throw "RustySearch ended with $($browser.ExitCode)" }
-    $failures = Select-String -Path "$Output\log.txt" -Pattern 'could not'
+    $failures = Select-String -Path "$Output\log.txt" -Pattern 'could not', 'too old'
     if ($failures) { throw "the log has errors: $failures" }
 }
 finally {
