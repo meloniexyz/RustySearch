@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::EngineKind;
+use crate::history::History;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +95,8 @@ pub struct Settings {
     pub restore_tabs: bool,
     pub bookmarks_sidebar: bool,
     pub auto_update: bool,
+    /// Whether to keep the visited pages, for suggestions in the address bar.
+    pub history: bool,
     /// Whether the setup has been finished or skipped.
     pub welcomed: bool,
 }
@@ -110,6 +113,7 @@ impl Default for Settings {
             restore_tabs: true,
             bookmarks_sidebar: false,
             auto_update: true,
+            history: true,
             welcomed: false,
         }
     }
@@ -176,6 +180,14 @@ impl Store {
 
     pub fn save_bookmarks(&self, bookmarks: &[Bookmark]) {
         self.write("bookmarks.json", bookmarks);
+    }
+
+    pub fn history(&self) -> History {
+        read(&self.path("history.json"))
+    }
+
+    pub fn save_history(&self, history: &History) {
+        self.write("history.json", history);
     }
 
     pub fn session(&self) -> Session {

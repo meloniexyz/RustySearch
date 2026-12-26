@@ -15,6 +15,12 @@ pub struct TitleBar {
     pub controls: Vec<PageRect>,
 }
 
+/// A line in a menu.
+pub enum MenuItem {
+    Entry { label: &'static str, enabled: bool },
+    Separator,
+}
+
 #[cfg(windows)]
 mod imp {
     use std::cell::RefCell;
@@ -22,14 +28,19 @@ mod imp {
     use std::ffi::c_void;
     use std::io;
     use std::ptr;
+    use std::thread;
+    use std::time::Duration;
 
-    use super::TitleBar;
+    use super::{MenuItem, TitleBar};
+    use crate::engine::Waker;
 
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, WAIT_ABANDONED,
         WAIT_OBJECT_0, WPARAM,
     };
-    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::Graphics::Gdi::{
+        RDW_NOINTERNALPAINT, RDW_VALIDATE, RedrawWindow, ScreenToClient,
+    };
     use windows::Win32::Networking::WinHttp::{
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
@@ -39,9 +50,13 @@ mod imp {
     use windows::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
+    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
     use windows::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -51,14 +66,17 @@ mod imp {
         SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GWL_STYLE, GetWindowLongPtrW, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed,
-        MB_ICONERROR, MB_OK, MessageBoxW, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
-        SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetWindowPos, ShowWindow, WM_NCCALCSIZE, WM_NCHITTEST, WS_THICKFRAME,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GWL_STYLE, GetCursorPos,
+        GetWindowLongPtrW, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed, MB_ICONERROR, MB_OK,
+        MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW, NCCALCSIZE_PARAMS,
+        SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOWNORMAL,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TrackPopupMenu, WM_COPYDATA, WM_NCCALCSIZE, WM_NCHITTEST, WS_THICKFRAME,
     };
-    use windows::core::{HSTRING, PCWSTR, w};
+    use windows::core::{HSTRING, PCSTR, PCWSTR, w};
 
     /// Encrypts data so that only this Windows user can read it.
     pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -195,33 +213,185 @@ mod imp {
         }
     }
 
-    pub fn show_running_instance() {
-        unsafe {
-            let class = HSTRING::from(super::WINDOW_CLASS);
-            if let Ok(window) = FindWindowW(&class, PCWSTR::null()) {
-                if IsIconic(window).as_bool() {
-                    let _ = ShowWindow(window, SW_RESTORE);
+    /// Marks a message as an address from another copy of RustySearch.
+    const LINK: usize = 0x5253_4c4b;
+    const LONGEST_LINK: usize = 64 * 1024;
+
+    /// Brings the running copy to the front, and has it open `url`.
+    pub fn show_running_instance(url: Option<&str>) {
+        let class = HSTRING::from(super::WINDOW_CLASS);
+        // A copy that is only just starting has no window yet.
+        for _ in 0..50 {
+            if let Ok(window) = unsafe { FindWindowW(&class, PCWSTR::null()) } {
+                unsafe {
+                    if IsIconic(window).as_bool() {
+                        let _ = ShowWindow(window, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(window);
+                    if let Some(url) = url {
+                        send_link(window, url);
+                    }
                 }
-                let _ = SetForegroundWindow(window);
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    unsafe fn send_link(window: HWND, url: &str) {
+        let data = COPYDATASTRUCT {
+            dwData: LINK,
+            cbData: url.len() as u32,
+            lpData: url.as_ptr().cast_mut().cast(),
+        };
+        unsafe {
+            SendMessageTimeoutW(
+                window,
+                WM_COPYDATA,
+                WPARAM(0),
+                LPARAM(&raw const data as isize),
+                SMTO_ABORTIFHUNG,
+                5000,
+                None,
+            );
+        }
+    }
+
+    /// Addresses that other copies sent and that nobody has opened yet.
+    #[derive(Default)]
+    struct Links {
+        waker: Option<Waker>,
+        waiting: Vec<String>,
+    }
+
+    /// Wakes the event loop whenever [`take_links`] has something new.
+    pub fn listen_for_links(waker: Waker) {
+        LINKS.with_borrow_mut(|links| links.waker = Some(waker));
+    }
+
+    pub fn take_links() -> Vec<String> {
+        LINKS.with_borrow_mut(|links| std::mem::take(&mut links.waiting))
+    }
+
+    /// Reads a message of [`send_link`]. Any program can send one, so nothing in it is certain.
+    unsafe fn receive_link(data: *const COPYDATASTRUCT) -> bool {
+        let Some(data) = (unsafe { data.as_ref() }) else {
+            return false;
+        };
+        let length = data.cbData as usize;
+        if data.dwData != LINK || data.lpData.is_null() || length > LONGEST_LINK {
+            return false;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), length) };
+        let Ok(url) = std::str::from_utf8(bytes) else {
+            return false;
+        };
+        LINKS.with_borrow_mut(|links| {
+            links.waiting.push(url.to_owned());
+            if let Some(waker) = &links.waker {
+                waker.wake();
+            }
+        });
+        true
+    }
+
+    /// Opens the page of Windows Settings where the user can pick the default browser.
+    pub fn open_default_apps() {
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("ms-settings:defaultapps?registeredAppUser=RustySearch"),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    fn handle(window: &winit::window::Window) -> Option<HWND> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+            _ => None,
+        }
+    }
+
+    /// Shows a menu at the mouse pointer, and waits for the position of the chosen item. It is a
+    /// menu of Windows itself, because ours would end up behind the web page.
+    pub fn show_menu(
+        window: &winit::window::Window,
+        dark: bool,
+        items: &[MenuItem],
+    ) -> Option<usize> {
+        let window = handle(window)?;
+        unsafe {
+            set_menu_theme(dark);
+            let menu = CreatePopupMenu().ok()?;
+            for (index, item) in items.iter().enumerate() {
+                let result = match item {
+                    MenuItem::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
+                    MenuItem::Entry { label, enabled } => {
+                        let state = if *enabled { MF_ENABLED } else { MF_GRAYED };
+                        let label = HSTRING::from(*label);
+                        AppendMenuW(menu, MF_STRING | state, index + 1, &label)
+                    }
+                };
+                if let Err(error) = result {
+                    log::error!("could not add to the menu: {error}");
+                }
+            }
+            // winit puts off redraws while it waits for us, and would keep a processor core busy
+            // with that until the menu is closed.
+            let done = RDW_VALIDATE | RDW_NOINTERNALPAINT;
+            let _ = RedrawWindow(Some(window), None, None, done);
+            let mut point = POINT::default();
+            let _ = GetCursorPos(&mut point);
+            let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+            let chosen = TrackPopupMenu(menu, flags, point.x, point.y, None, window, None);
+            let _ = DestroyMenu(menu);
+            usize::try_from(chosen.0).ok()?.checked_sub(1)
+        }
+    }
+
+    /// Windows has dark menus since 2019, but only offers them through functions without a name.
+    /// Without them, menus stay light.
+    unsafe fn set_menu_theme(dark: bool) {
+        const SET_PREFERRED_APP_MODE: usize = 135;
+        const FLUSH_MENU_THEMES: usize = 136;
+        const FORCE_DARK: i32 = 2;
+        const FORCE_LIGHT: i32 = 3;
+        unsafe {
+            let library = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            let Ok(library) = library else {
+                return;
+            };
+            let find = |number: usize| GetProcAddress(library, PCSTR(number as *const u8));
+            if let Some(set) = find(SET_PREFERRED_APP_MODE)
+                && let Some(flush) = find(FLUSH_MENU_THEMES)
+            {
+                type Set = unsafe extern "system" fn(i32) -> i32;
+                type Flush = unsafe extern "system" fn();
+                let set = std::mem::transmute::<unsafe extern "system" fn() -> isize, Set>(set);
+                let flush =
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, Flush>(flush);
+                set(if dark { FORCE_DARK } else { FORCE_LIGHT });
+                flush();
             }
         }
     }
 
     thread_local! {
         static TITLE_BAR: RefCell<TitleBar> = RefCell::default();
+        static LINKS: RefCell<Links> = RefCell::default();
     }
 
     /// Gives the area of the title bar to the window's own content. The borders and the shadow
     /// stay, and so does everything Windows does when a title bar is dragged or double-clicked.
     pub fn remove_title_bar(window: &winit::window::Window) {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Ok(handle) = window.window_handle() else {
+        let Some(window) = handle(window) else {
             return;
         };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return;
-        };
-        let window = HWND(handle.hwnd.get() as *mut _);
         unsafe {
             if SetWindowSubclass(window, Some(title_bar_proc), 1, 0).as_bool() {
                 let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
@@ -269,6 +439,7 @@ mod imp {
                     let _ = ScreenToClient(window, &mut point);
                     LRESULT(hit(window, point) as isize)
                 }
+                WM_COPYDATA if receive_link(lparam.0 as *const COPYDATASTRUCT) => LRESULT(1),
                 _ => DefSubclassProc(window, message, wparam, lparam),
             }
         }
@@ -394,7 +565,8 @@ mod imp {
 mod imp {
     use std::io;
 
-    use super::TitleBar;
+    use super::{MenuItem, TitleBar};
+    use crate::engine::Waker;
 
     pub fn remove_title_bar(_window: &winit::window::Window) {}
 
@@ -430,7 +602,23 @@ mod imp {
         false
     }
 
-    pub fn show_running_instance() {}
+    pub fn show_running_instance(_url: Option<&str>) {}
+
+    pub fn listen_for_links(_waker: Waker) {}
+
+    pub fn take_links() -> Vec<String> {
+        Vec::new()
+    }
+
+    pub fn open_default_apps() {}
+
+    pub fn show_menu(
+        _window: &winit::window::Window,
+        _dark: bool,
+        _items: &[MenuItem],
+    ) -> Option<usize> {
+        None
+    }
 
     pub fn alert(message: &str) {
         eprintln!("{message}");

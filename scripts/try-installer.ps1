@@ -53,6 +53,12 @@ foreach ($path in @("$app\rustysearch.exe", "$app\servo\rustysearch-servo.exe", 
     if (-not (Test-Path $path)) { throw "$path is missing" }
 }
 
+# Windows can offer it as the default browser.
+$known = Get-ItemPropertyValue 'HKCU:\Software\RegisteredApplications' RustySearch
+$page = Get-ItemPropertyValue "HKCU:\$known\URLAssociations" https
+$command = Get-ItemPropertyValue "HKCU:\Software\Classes\$page\shell\open\command" '(default)'
+if ($command -ne "`"$app\rustysearch.exe`" `"%1`"") { throw "links would open with $command" }
+
 # An update closes the running copy by itself.
 $setup = Start-Process $Installer -PassThru -ArgumentList '/VERYSILENT', "/LOG=`"$Output\update.txt`""
 $null = $setup.Handle
@@ -71,5 +77,6 @@ Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', "/LOG=`"$Output\u
 Wait-Until 'the program folder is gone' 60 { -not (Test-Path $app) }
 foreach ($link in $links) { if (Test-Path $link) { throw "$link was left behind" } }
 if (Get-Window rustysearch-servo) { throw 'RustySearch still runs' }
+if ((Test-Path "HKCU:\$known") -or (Test-Path "HKCU:\Software\Classes\$page")) { throw 'the registry was not cleaned up' }
 if (-not (Test-Path "$env:RUSTYSEARCH_DATA\settings.json")) { throw 'the settings are gone' }
 'Installed, updated, started and uninstalled.'

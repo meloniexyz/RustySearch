@@ -1,6 +1,7 @@
 //! Decides whether what was typed in the address bar is an address or a search.
 
 use std::net::IpAddr;
+use std::path::Path;
 
 use url::Url;
 
@@ -20,6 +21,10 @@ pub fn resolve(input: &str, search: SearchEngine) -> Option<String> {
 }
 
 fn as_address(input: &str) -> Option<Url> {
+    let path = Path::new(input);
+    if path.is_absolute() && path.is_file() {
+        return Url::from_file_path(path).ok();
+    }
     if input.contains(char::is_whitespace) {
         return None;
     }
@@ -79,6 +84,14 @@ mod tests {
         assert_eq!(go("192.168.1.1"), "http://192.168.1.1/");
         assert_eq!(go("[::1]:3000"), "http://[::1]:3000/");
         assert_eq!(go("nas:5000"), "https://nas:5000/");
+    }
+
+    #[test]
+    fn files() {
+        let program = std::env::current_exe().unwrap();
+        let address = go(program.to_str().unwrap());
+        assert!(address.starts_with("file:///"), "{address}");
+        assert_eq!(Url::parse(&address).unwrap().to_file_path(), Ok(program));
     }
 
     #[test]

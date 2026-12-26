@@ -24,6 +24,11 @@ impl EngineKind {
         }
     }
 
+    /// Servo has no way to silence a page.
+    pub fn can_mute(self) -> bool {
+        self == Self::WebView2
+    }
+
     pub fn blocking_note(self) -> &'static str {
         match self {
             Self::WebView2 => "Uses uBlock Origin Lite, on YouTube too.",
@@ -55,6 +60,8 @@ pub enum Shortcut {
     ReopenTab,
     NextTab,
     PreviousTab,
+    Find,
+    Downloads,
     /// Zero-based. `usize::MAX` means the last tab.
     SelectTab(usize),
     FocusAddress,
@@ -82,6 +89,8 @@ impl Shortcut {
             ("D", true, false, false) => Self::ToggleBookmark,
             ("B", true, false, false) => Self::ToggleBookmarks,
             (",", true, false, false) => Self::Settings,
+            ("F", true, false, false) => Self::Find,
+            ("J", true, false, false) => Self::Downloads,
             ("Left", false, false, true) => Self::Back,
             ("Right", false, false, true) => Self::Forward,
             ("F11", false, false, false) => Self::ToggleFullscreen,
@@ -101,6 +110,11 @@ pub enum Event {
     Title(TabId, String),
     Url(TabId, String),
     Loading(TabId, bool),
+    /// A page's icon, as a PNG file.
+    Icon {
+        url: String,
+        png: Vec<u8>,
+    },
     History {
         tab: TabId,
         back: bool,
@@ -111,6 +125,8 @@ pub enum Event {
     /// A page wants a new tab. Answer with [`Engine::open_popup`] and the same token.
     Popup {
         token: u64,
+        /// Leave the current tab in front.
+        background: bool,
     },
     CloseTab(TabId),
     /// The page's process died. The engine has already dropped the tab.
@@ -138,6 +154,11 @@ pub trait Engine {
     fn forward(&mut self, tab: TabId);
     fn reload(&mut self, tab: TabId);
     fn stop(&mut self, tab: TabId);
+    fn set_muted(&mut self, _tab: TabId, _muted: bool) {}
+    /// Opens the engine's own bar for finding text in the shown page.
+    fn find(&mut self) {}
+    /// Opens the engine's own list of downloads over the shown page.
+    fn show_downloads(&mut self) {}
 
     /// Shows one page and hides the rest. `None` hides them all.
     fn show(&mut self, tab: Option<TabId>);

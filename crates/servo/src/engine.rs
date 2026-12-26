@@ -626,7 +626,10 @@ impl WebViewDelegate for State {
         let token = self.next_popup.get();
         self.next_popup.set(token + 1);
         self.popups.borrow_mut().insert(token, request);
-        self.send(Event::Popup { token });
+        self.send(Event::Popup {
+            token,
+            background: false,
+        });
     }
 
     fn request_permission(&self, webview: WebView, request: PermissionRequest) {

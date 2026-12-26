@@ -27,6 +27,9 @@ jobs:
       - name: Use the window without a title bar
         shell: pwsh
         run: ./scripts/try-window.ps1 -Program target/release/rustysearch.exe -Output try/window
+      - name: Use icons, links, menus and suggestions
+        shell: pwsh
+        run: ./scripts/try-comfort.ps1 -Program target/release/rustysearch.exe -Output try/comfort
       - name: Block ads on YouTube
         shell: pwsh
         run: |

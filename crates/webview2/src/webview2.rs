@@ -20,7 +20,8 @@ use webview2_com::{
     BrowserExtensionEnableCompletedHandler, ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
+    FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
+    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
@@ -28,6 +29,7 @@ use webview2_com::{
     WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Threading::{
     GetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, SetPriorityClass,
@@ -61,8 +63,15 @@ const BLOCKER_TEST_PAGE: &str = include_str!("blocker-test.html");
 /// Pages open after this long even if the ad blocker does not get ready.
 const BLOCKER_LIMIT: Duration = Duration::from_secs(20);
 
-/// Lets the graphics card decode YouTube's videos.
-const YOUTUBE: &str = include_str!("youtube.js");
+/// Lets the graphics card decode YouTube's videos, and tells how links are clicked.
+const SCRIPTS: &str = concat!(include_str!("youtube.js"), include_str!("links.js"));
+
+/// What `links.js` sends, and for how long that holds for the next new tab.
+const BACKGROUND_CLICK: &str = "rustysearch:background";
+const CLICK_TIME: Duration = Duration::from_secs(2);
+
+/// Larger site icons are not worth their memory.
+const ICON_LIMIT: usize = 1024 * 1024;
 
 /// What a page does as soon as it exists.
 enum Start {
@@ -123,6 +132,8 @@ struct Inner {
     blocker: RefCell<Blocker>,
     new_blocker: RefCell<Option<NewBlocker>>,
     exporting: Cell<bool>,
+    /// When a link was last clicked in the way that opens it in the background.
+    background_click: Cell<Option<Instant>>,
 }
 
 pub struct WebView2(Rc<Inner>);
@@ -151,6 +162,7 @@ impl WebView2 {
             blocker: RefCell::new(Blocker::NotLoaded),
             new_blocker: RefCell::default(),
             exporting: Cell::new(false),
+            background_click: Cell::new(None),
         });
         Ok(Self(inner))
     }
@@ -224,6 +236,42 @@ impl Engine for WebView2 {
 
     fn stop(&mut self, tab: TabId) {
         self.with_page(tab, "stop", |page| unsafe { page.webview.Stop() });
+    }
+
+    fn set_muted(&mut self, tab: TabId, muted: bool) {
+        self.with_page(tab, "mute the page", |page| unsafe {
+            page.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted)
+        });
+    }
+
+    fn find(&mut self) {
+        self.focus_page();
+        let Some(tab) = self.0.shown.get() else {
+            return;
+        };
+        let environment = self.0.environment.borrow().clone();
+        self.with_page(tab, "find text", |page| unsafe {
+            let Some(environment) = environment else {
+                return Ok(());
+            };
+            let options = environment
+                .cast::<ICoreWebView2Environment15>()?
+                .CreateFindOptions()?;
+            page.webview.cast::<ICoreWebView2_28>()?.Find()?.Start(
+                &options,
+                &FindStartCompletedHandler::create(Box::new(|result| result)),
+            )
+        });
+    }
+
+    fn show_downloads(&mut self) {
+        if let Some(tab) = self.0.shown.get() {
+            self.with_page(tab, "show the downloads", |page| unsafe {
+                page.webview
+                    .cast::<ICoreWebView2_9>()?
+                    .OpenDefaultDownloadDialog()
+            });
+        }
     }
 
     fn show(&mut self, tab: Option<TabId>) {
@@ -446,7 +494,7 @@ impl Inner {
         let webview = page.webview.clone();
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
             move |result, _| {
-                report("add the script for YouTube", result);
+                report("add the scripts", result);
                 // The tab may have been closed in the meantime.
                 match inner.page(tab) {
                     Some(page) => inner.open_first(tab, &page, start),
@@ -454,7 +502,7 @@ impl Inner {
                 }
             },
         ));
-        unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(YOUTUBE), &handler) }
+        unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(SCRIPTS), &handler) }
     }
 
     /// Opens the first address of a page, once the ad blocker is there.
@@ -910,6 +958,31 @@ impl Inner {
                 &mut token,
             )?;
 
+            let inner = self.clone();
+            webview.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                    // Pages can send messages of their own, which are not always text.
+                    if let Some(args) = args
+                        && text(|value| args.TryGetWebMessageAsString(value))
+                            .is_ok_and(|message| message == BACKGROUND_CLICK)
+                    {
+                        inner.background_click.set(Some(Instant::now()));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            if let Ok(webview) = webview.cast::<ICoreWebView2_15>() {
+                let inner = self.clone();
+                webview.add_FaviconChanged(
+                    &FaviconChangedEventHandler::create(Box::new(move |webview, _| {
+                        webview.map_or(Ok(()), |webview| inner.read_icon(&webview))
+                    })),
+                    &mut token,
+                )?;
+            }
+
             if let Ok(webview) = webview.cast::<ICoreWebView2_8>() {
                 let inner = self.clone();
                 webview.add_IsDocumentPlayingAudioChanged(
@@ -932,6 +1005,8 @@ impl Inner {
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args
                         && let Some(shortcut) = shortcut(&args)?
+                        // A page with its own search gets the first go at this one.
+                        && shortcut != Shortcut::Find
                     {
                         args.SetHandled(true)?;
                         inner.send(Event::Shortcut(shortcut));
@@ -953,6 +1028,25 @@ impl Inner {
         Ok(())
     }
 
+    fn read_icon(self: &Rc<Self>, webview: &ICoreWebView2) -> Result<()> {
+        let webview = webview.cast::<ICoreWebView2_15>()?;
+        // Without an address, WebView2 would hand over a grey globe.
+        if text(|value| unsafe { webview.FaviconUri(value) })?.is_empty() {
+            return Ok(());
+        }
+        let url = text(|value| unsafe { webview.Source(value) })?;
+        let inner = self.clone();
+        let handler = GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+            match result.and_then(|()| stream.map_or(Ok(Vec::new()), |stream| read_all(&stream))) {
+                Ok(png) if !png.is_empty() => inner.send(Event::Icon { url, png }),
+                Ok(_) => {}
+                Err(error) => log::warn!("could not get a site icon: {error}"),
+            }
+            Ok(())
+        }));
+        unsafe { webview.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler) }
+    }
+
     fn new_window(&self, args: ICoreWebView2NewWindowRequestedEventArgs) -> Result<()> {
         unsafe {
             // Pages may only open tabs in answer to a click.
@@ -965,7 +1059,11 @@ impl Inner {
             self.popups
                 .borrow_mut()
                 .insert(token, Popup { args, deferral });
-            self.send(Event::Popup { token });
+            let clicked = self.background_click.take();
+            self.send(Event::Popup {
+                token,
+                background: clicked.is_some_and(|time| time.elapsed() < CLICK_TIME),
+            });
         }
         Ok(())
     }
@@ -1142,6 +1240,28 @@ fn text(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
     let mut value = PWSTR::null();
     read(&mut value)?;
     Ok(take_pwstr(value))
+}
+
+fn read_all(stream: &IStream) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while bytes.len() < ICON_LIMIT {
+        let mut count = 0;
+        unsafe {
+            stream
+                .Read(
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as u32,
+                    Some(&mut count),
+                )
+                .ok()?;
+        }
+        if count == 0 {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(&buffer[..count as usize]);
+    }
+    Ok(Vec::new())
 }
 
 fn flag(read: impl FnOnce(*mut BOOL) -> Result<()>) -> Result<bool> {

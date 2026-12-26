@@ -5,6 +5,8 @@ pub mod app;
 pub mod blocklist;
 pub mod cookies;
 pub mod engine;
+mod favicons;
+mod history;
 mod icons;
 mod import;
 pub mod launch;

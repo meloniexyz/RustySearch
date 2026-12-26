@@ -1,0 +1,144 @@
+# Checks what makes browsing comfortable: site icons, links that open in the background, links from
+# other programs, the menu of a tab, finding text, and suggestions in the address bar.
+param(
+    [Parameter(Mandatory)][string]$Program,
+    [Parameter(Mandatory)][string]$Output
+)
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force $Output | Out-Null
+$Output = (Resolve-Path $Output).Path
+$env:RUSTYSEARCH_DATA = Join-Path $Output 'data'
+$env:RUST_LOG = 'info'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9335'
+New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
+Set-Content "$env:RUSTYSEARCH_DATA\settings.json" '{"welcomed":true}'
+$start = 'http://127.0.0.1:9334/comfort.html'
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Pointer {
+    public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int width, int height, bool paint);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w, ref Point p);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, IntPtr extra);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string name, string title);
+}
+'@
+$null = [Pointer]::SetProcessDPIAware()
+
+function Get-Pages {
+    try { @((Invoke-RestMethod 'http://127.0.0.1:9335/json') | Where-Object type -eq 'page') } catch { @() }
+}
+function Save-Screen($Name) {
+    $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = New-Object Drawing.Bitmap $area.Width, $area.Height
+    [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+    $image.Save("$Output\$Name.png")
+}
+function Wait-Until($What, [scriptblock]$Check) {
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        if ($browser.HasExited) { throw "RustySearch ended with $($browser.ExitCode) before: $What" }
+        if (& $Check) { return "$What" }
+        Start-Sleep -Milliseconds 200
+    }
+    Save-Screen 'failed'
+    throw "timed out: $What"
+}
+function Get-Title { $browser.Refresh(); $browser.MainWindowTitle }
+# Buttons: left is 2 and 4, right is 8 and 16, middle is 32 and 64.
+function Click($X, $Y, $Down = 2) {
+    $null = [Pointer]::SetCursorPos($corner.X + $X, $corner.Y + $Y)
+    Start-Sleep -Milliseconds 300
+    [Pointer]::mouse_event($Down, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 80
+    [Pointer]::mouse_event($Down * 2, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+}
+function Send($Keys) {
+    [Windows.Forms.SendKeys]::SendWait($Keys)
+    Start-Sleep -Milliseconds 700
+}
+
+$server = & "$PSScriptRoot/serve.ps1" -Log "$Output/server.txt"
+$browser = Start-Process $Program -PassThru -ArgumentList $start -RedirectStandardError "$Output\log.txt"
+$null = $browser.Handle
+try {
+    Wait-Until 'the page opens' { (Get-Title) -eq 'Start - RustySearch' }
+    $window = $browser.MainWindowHandle
+    $null = [Pointer]::MoveWindow($window, 40, 40, 940, 660, $true)
+    $null = [Pointer]::SetForegroundWindow($window)
+    Start-Sleep 1
+    $corner = New-Object Pointer+Point
+    $null = [Pointer]::ClientToScreen($window, [ref]$corner)
+    Wait-Until 'the site icon is saved' { Test-Path "$env:RUSTYSEARCH_DATA\icons\site-127.0.0.1_9334.png" }
+
+    Click 200 180 32
+    Wait-Until 'a middle click opens a tab' { (Get-Pages).Count -eq 2 }
+    Start-Sleep 1
+    if ((Get-Title) -ne 'Start - RustySearch') { throw "a middle click brought $(Get-Title) to the front" }
+
+    [Pointer]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+    Click 200 180
+    [Pointer]::keybd_event(0x11, 0, 2, [IntPtr]::Zero)
+    Wait-Until 'Ctrl and a click open a tab' { (Get-Pages).Count -eq 3 }
+    Start-Sleep 1
+    if ((Get-Title) -ne 'Start - RustySearch') { throw "Ctrl and a click brought $(Get-Title) to the front" }
+
+    Click 200 180
+    Wait-Until 'a plain click brings the new tab to the front' { (Get-Title) -eq 'linked - RustySearch' }
+
+    # A link from another program goes to the running copy.
+    $second = Start-Process $Program -PassThru -ArgumentList "${start}?other-program"
+    $null = $second.Handle
+    if (-not $second.WaitForExit(10000)) { throw 'the second copy did not hand over its link' }
+    Wait-Until 'the running copy opens it' { (Get-Title) -eq 'other-program - RustySearch' }
+    Save-Screen 'tabs'
+
+    # The menu of the first tab. It must not keep the processor busy while it waits.
+    Click 100 20 8
+    Wait-Until 'the menu opens' { [Pointer]::FindWindow('#32768', $null) -ne [IntPtr]::Zero }
+    Save-Screen 'menu'
+    $browser.Refresh(); $before = $browser.TotalProcessorTime
+    Start-Sleep 3
+    $browser.Refresh(); $used = ($browser.TotalProcessorTime - $before).TotalMilliseconds
+    "The open menu used $used ms of processor time in 3 seconds"
+    if ($used -gt 600) { throw 'the open menu keeps the processor busy' }
+    # Up from the end: Reopen closed tab cannot be used yet but still counts, then the one we want.
+    Send '{UP}{UP}{UP}{ENTER}'
+    Wait-Until 'the other tabs close' { (Get-Pages).Count -eq 1 -and (Get-Title) -eq 'Start - RustySearch' }
+
+    # Mute it, and find text while the address bar has the focus.
+    Click 100 20 8
+    Send '{DOWN}{DOWN}{DOWN}{ENTER}'
+    Save-Screen 'muted'
+    Send '^l'
+    Send '^f'
+    Send 'words'
+    Start-Sleep 1
+    Save-Screen 'find'
+    Send '{ESC}'
+
+    Send '^l'
+    Send 'linked'
+    Save-Screen 'suggestions'
+    Send '{DOWN}{ENTER}'
+    Wait-Until 'a suggestion opens' { (Get-Title) -eq 'linked - RustySearch' }
+
+    $null = $browser.CloseMainWindow()
+    if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close' }
+    if ($browser.ExitCode -ne 0) { throw "RustySearch ended with $($browser.ExitCode)" }
+    $failures = Select-String -Path "$Output\log.txt" -Pattern 'could not'
+    if ($failures) { throw "the log has errors: $failures" }
+}
+finally {
+    if (-not $browser.HasExited) { $browser.Kill() }
+    $server.Kill()
+    Get-Content "$Output\log.txt"
+    Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
+}
