@@ -24,7 +24,8 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
   a sidebar for bookmarks
 - Suggests open tabs, bookmarks and visited pages while you type an address, and finishes the names of
   sites you visit. The list of pages stays on your PC, and Settings can turn it off or clear it
-- A right-click menu on tabs to duplicate, mute or close them, and a click on the speaker mutes a tab
+- A right-click menu on tabs to pin, duplicate, mute or close them. Pinned tabs show only their icon
+  and always come back, and a click on the speaker mutes a tab
 - Middle-click or Ctrl+click opens a link in the background, next to its page
 - Can be your default browser, so that links from other apps open in it
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours

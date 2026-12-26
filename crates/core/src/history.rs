@@ -287,6 +287,7 @@ mod tests {
         let tab = |url: &str| SavedTab {
             title: "Mail".into(),
             url: url.into(),
+            pinned: false,
         };
         let tabs = Tabs::restore(Session {
             tabs: vec![tab("https://a.example/"), tab("https://b.example/")],

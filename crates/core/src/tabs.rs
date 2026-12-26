@@ -14,6 +14,8 @@ pub struct Tab {
     pub forward: bool,
     pub audio: bool,
     pub muted: bool,
+    /// Pinned tabs come first, show only their icon, and always come back.
+    pub pinned: bool,
     /// Whether the engine holds a live page for this tab.
     pub awake: bool,
     pub crashed: bool,
@@ -58,7 +60,9 @@ impl Tabs {
         };
         for saved in session.tabs {
             let id = tabs.insert(usize::MAX, saved.url, None);
-            tabs.get_mut(id).expect("just added").title = saved.title;
+            let tab = tabs.get_mut(id).expect("just added");
+            tab.title = saved.title;
+            tab.pinned = saved.pinned;
         }
         if tabs.list.is_empty() {
             tabs.insert(usize::MAX, String::new(), None);
@@ -77,6 +81,7 @@ impl Tabs {
                 .map(|tab| SavedTab {
                     title: tab.title.clone(),
                     url: tab.url.clone(),
+                    pinned: tab.pinned,
                 })
                 .collect(),
         }
@@ -111,8 +116,9 @@ impl Tabs {
     pub fn open_from(&mut self, opener: TabId, url: String, foreground: bool) -> TabId {
         let index = match self.list.iter().position(|tab| tab.id == opener) {
             Some(index) => {
-                let others = self.list[index + 1..].iter();
-                index + 1 + others.take_while(|tab| tab.opener == Some(opener)).count()
+                let next = (index + 1).max(self.pinned());
+                let others = self.list[next..].iter();
+                next + others.take_while(|tab| tab.opener == Some(opener)).count()
             }
             None => usize::MAX,
         };
@@ -141,6 +147,7 @@ impl Tabs {
                 forward: false,
                 audio: false,
                 muted: false,
+                pinned: false,
                 opener,
                 awake: false,
                 crashed: false,
@@ -174,19 +181,40 @@ impl Tabs {
         self.select_index((self.active + offset) % count);
     }
 
-    /// Puts a tab at a new position. The active tab stays the same one.
+    /// How many tabs are pinned.
+    pub fn pinned(&self) -> usize {
+        self.list.iter().take_while(|tab| tab.pinned).count()
+    }
+
+    /// Puts a tab at a new position, among the tabs that are pinned if it is, and else after them.
+    /// The active tab stays the same one.
     pub fn move_to(&mut self, id: TabId, index: usize) {
         let Some(from) = self.list.iter().position(|tab| tab.id == id) else {
             return;
         };
         let active = self.active().id;
         let tab = self.list.remove(from);
-        self.list.insert(index.min(self.list.len()), tab);
+        let pinned = self.pinned();
+        let index = if tab.pinned {
+            index.min(pinned)
+        } else {
+            index.clamp(pinned, self.list.len())
+        };
+        self.list.insert(index, tab);
         self.active = self
             .list
             .iter()
             .position(|tab| tab.id == active)
             .expect("moving keeps every tab");
+    }
+
+    /// Pins a tab, which puts it after the others that are, or lets it go again.
+    pub fn set_pinned(&mut self, id: TabId, pinned: bool) {
+        if let Some(tab) = self.get_mut(id) {
+            tab.pinned = pinned;
+            let end = if pinned { usize::MAX } else { 0 };
+            self.move_to(id, end);
+        }
     }
 
     /// Removes a tab. Closing the last one leaves an empty new tab.
@@ -200,6 +228,7 @@ impl Tabs {
             self.closed.push(SavedTab {
                 title: tab.title,
                 url: tab.url,
+                pinned: tab.pinned,
             });
             if self.closed.len() > REMEMBERED_CLOSED_TABS {
                 self.closed.remove(0);
@@ -267,6 +296,7 @@ mod tests {
         let tabs = ["a", "b", "c"].map(|url| SavedTab {
             title: String::new(),
             url: url.into(),
+            pinned: false,
         });
         Tabs::restore(Session {
             tabs: tabs.into(),
@@ -344,6 +374,40 @@ mod tests {
             "b",
             "a tab before the active one keeps it"
         );
+    }
+
+    #[test]
+    fn pinned_tabs_stay_in_front() {
+        let mut tabs = three();
+        let ids: Vec<_> = tabs.iter().map(|tab| tab.id).collect();
+        tabs.set_pinned(ids[2], true);
+        tabs.set_pinned(ids[1], true);
+        assert_eq!(urls(&tabs), ["c", "b", "a"]);
+        assert_eq!(tabs.active().url, "b");
+
+        tabs.move_to(ids[0], 0);
+        assert_eq!(urls(&tabs), ["c", "b", "a"]);
+        tabs.move_to(ids[2], usize::MAX);
+        assert_eq!(urls(&tabs), ["b", "c", "a"]);
+        tabs.open_from(ids[1], "b1".into(), false);
+        tabs.open_from(ids[1], "b2".into(), false);
+        assert_eq!(urls(&tabs), ["b", "c", "b1", "b2", "a"]);
+
+        let tabs = Tabs::restore(tabs.session());
+        assert_eq!(tabs.pinned(), 2);
+        assert_eq!(tabs.active().url, "b");
+    }
+
+    #[test]
+    fn letting_go_of_a_pinned_tab_puts_it_after_the_others() {
+        let mut tabs = three();
+        let ids: Vec<_> = tabs.iter().map(|tab| tab.id).collect();
+        tabs.set_pinned(ids[0], true);
+        tabs.set_pinned(ids[1], true);
+        tabs.set_pinned(ids[0], false);
+        assert_eq!(urls(&tabs), ["b", "a", "c"]);
+        tabs.close(ids[1]);
+        assert!(tabs.take_closed().unwrap().pinned);
     }
 
     #[test]
