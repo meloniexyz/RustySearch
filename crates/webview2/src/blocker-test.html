@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- Stands in for a YouTube page. The ad blocker's scripts take the ads out of its player data. -->
+<script>
+  window.ytInitialPlayerResponse = { adPlacements: [1] };
+  if (window.ytInitialPlayerResponse.adPlacements) {
+    setTimeout(() => location.reload(), 100);
+  } else {
+    window.chrome.webview.postMessage("ready");
+  }
+</script>
