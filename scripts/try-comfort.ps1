@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Output | Out-Null
 $Output = (Resolve-Path $Output).Path
 $env:RUSTYSEARCH_DATA = Join-Path $Output 'data'
-$env:RUST_LOG = 'info'
+$env:RUST_LOG = 'info,rustysearch=debug'
 New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
 Set-Content "$env:RUSTYSEARCH_DATA\settings.json" '{"welcomed":true}'
 $start = 'http://127.0.0.1:9334/comfort.html'
@@ -124,6 +124,7 @@ try {
     Start-Sleep 1
     Save-Screen 'find'
     Send '{ESC}'
+    Save-Screen 'found'
 
     Send '^l'
     Send 'linked'

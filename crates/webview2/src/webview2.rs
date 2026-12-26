@@ -39,7 +39,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOTOWNER, GetAncestor, GetForegroundWindow, SetForegroundWindow,
+};
 use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, PWSTR, Result, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -310,9 +312,16 @@ impl Engine for WebView2 {
 
     fn focus_ui(&mut self) {
         unsafe {
-            // Never pull focus away from another program.
-            if GetAncestor(GetForegroundWindow(), GA_ROOT) == self.0.window {
+            // Never pull focus away from another program. WebView2's find bar is a window of its own
+            // that belongs to ours.
+            let front = GetForegroundWindow();
+            if GetAncestor(front, GA_ROOTOWNER) == self.0.window {
+                if front != self.0.window {
+                    let _ = SetForegroundWindow(self.0.window);
+                }
                 let _ = SetFocus(Some(self.0.window));
+            } else {
+                log::debug!("another window has the focus: {front:?}");
             }
         }
     }
@@ -1020,6 +1029,7 @@ impl Inner {
                         && shortcut != Shortcut::Find
                     {
                         args.SetHandled(true)?;
+                        log::debug!("{shortcut:?} in tab {tab}");
                         inner.send(Event::Shortcut(shortcut));
                     }
                     Ok(())
@@ -1030,6 +1040,7 @@ impl Inner {
             let inner = self.clone();
             page.controller.add_GotFocus(
                 &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    log::debug!("tab {tab} has the focus");
                     inner.send(Event::PageFocused);
                     Ok(())
                 })),
