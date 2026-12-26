@@ -402,7 +402,8 @@ fn tab_strip(
             _ => match view.favicons.get(ui.ctx(), &tab.url) {
                 // A sleeping tab looks faded.
                 Some(icon) if !tab.awake => Lead::Asleep(icon),
-                None if !tab.awake && !tab.is_blank() => Lead::Icon(Icon::Moon),
+                // A pinned tab has no title next to it, so it needs its letter to be told apart.
+                None if !tab.awake && !tab.is_blank() && !tab.pinned => Lead::Icon(Icon::Moon),
                 icon => Lead::Site(icon),
             },
         };
