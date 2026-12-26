@@ -213,6 +213,16 @@ fn decode(bytes: &[u8]) -> Result<ColorImage, String> {
 
 /// Takes the smallest picture in the file that is large enough, or else the largest.
 fn decode_ico(bytes: &[u8]) -> io::Result<ColorImage> {
+    // Real files have all sorts of things in the reserved byte of an entry. Only this reader minds.
+    let mut bytes = bytes.to_vec();
+    let count = bytes
+        .get(4..6)
+        .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+    for entry in 0..usize::from(count) {
+        if let Some(reserved) = bytes.get_mut(6 + entry * 16 + 3) {
+            *reserved = 0;
+        }
+    }
     let file = ico::IconDir::read(Cursor::new(bytes))?;
     let entry = file
         .entries()
@@ -299,6 +309,7 @@ mod tests {
         }
         let mut bytes = Vec::new();
         file.write(&mut bytes).unwrap();
+        bytes[6 + 16 + 3] = 30;
         let image = decode(&bytes).unwrap();
         assert_eq!(image.size, [SIZE, SIZE]);
         assert!(image.pixels.iter().all(|pixel| *pixel == Color32::GREEN));
