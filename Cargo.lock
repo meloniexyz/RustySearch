@@ -2861,6 +2861,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ico"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d75e94d66081e4d8dcd098bd8dc5254800fea14a26389b298410158d834de167"
+dependencies = [
+ "byteorder",
+ "png",
+]
+
+[[package]]
 name = "icu_calendar"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5840,7 +5850,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustysearch"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -5857,10 +5867,11 @@ dependencies = [
 
 [[package]]
 name = "rustysearch-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "egui",
  "egui-winit",
+ "ico",
  "log",
  "lz4_flex",
  "memmap2",
@@ -5875,7 +5886,7 @@ dependencies = [
 
 [[package]]
 name = "rustysearch-servo"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cookie 0.18.4",
  "egui",

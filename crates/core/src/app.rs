@@ -303,7 +303,15 @@ impl Browser {
         let mut tabs = if settings.restore_tabs || app.args.switched || app.args.tabs {
             Tabs::restore(store.session())
         } else {
-            Tabs::restore(Default::default())
+            // Pinned tabs come back all the same, behind a new one.
+            let mut session = store.session();
+            session.tabs.retain(|tab| tab.pinned);
+            session.active = 0;
+            let mut tabs = Tabs::restore(session);
+            if !tabs.active().is_blank() {
+                tabs.open(String::new(), true);
+            }
+            tabs
         };
         if let Some(url) = app
             .args
@@ -359,6 +367,9 @@ impl Browser {
             memory: None,
             memory_at: Instant::now(),
         };
+        // A sleeping tab has no page that could tell its icon.
+        let asleep = browser.tabs.iter().map(|tab| tab.url.as_str());
+        browser.favicons.fetch(asleep, app.waker.clone());
         // Opening a link or switching engine has a page to show, so the setup waits.
         if !browser.settings.welcomed && !app.args.switched && app.args.url.is_none() {
             browser.editing.welcome = Some(Welcome::new(import::find_installed()));
@@ -690,19 +701,22 @@ impl Browser {
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
         };
-        let (url, awake, muted) = (tab.url.clone(), tab.awake, tab.muted);
+        let (url, awake, muted, pinned) = (tab.url.clone(), tab.awake, tab.muted, tab.pinned);
+        let pins = self.tabs.pinned();
         let entry = |label, enabled| MenuItem::Entry { label, enabled };
         let items = [
             entry("Reload", awake),
             entry("Duplicate", !url.is_empty()),
+            entry(if pinned { "Unpin" } else { "Pin" }, !url.is_empty()),
             entry(
                 if muted { "Unmute" } else { "Mute" },
                 awake && self.kind.can_mute(),
             ),
             SEPARATOR,
             entry("Close", true),
-            entry("Close other tabs", count > 1),
-            entry("Close tabs to the right", index + 1 < count),
+            // These two leave pinned tabs alone.
+            entry("Close other tabs", count - pins > usize::from(!pinned)),
+            entry("Close tabs to the right", (index + 1).max(pins) < count),
             SEPARATOR,
             entry("Reopen closed tab", self.tabs.has_closed()),
         ];
@@ -717,11 +731,15 @@ impl Browser {
                 self.show_active_page();
                 self.save_soon();
             }
-            Some(2) => self.act(Action::ToggleMute(id)),
-            Some(4) => self.close_tab(id),
-            Some(5) => self.close_tabs(id, |place| place != index),
-            Some(6) => self.close_tabs(id, |place| place > index),
-            Some(8) => self.run_shortcut(Shortcut::ReopenTab),
+            Some(2) => {
+                self.tabs.set_pinned(id, !pinned);
+                self.save_soon();
+            }
+            Some(3) => self.act(Action::ToggleMute(id)),
+            Some(5) => self.close_tab(id),
+            Some(6) => self.close_tabs(id, |place| place >= pins && place != index),
+            Some(7) => self.close_tabs(id, |place| place >= pins && place > index),
+            Some(9) => self.run_shortcut(Shortcut::ReopenTab),
             _ => {}
         }
     }
@@ -828,6 +846,7 @@ impl Browser {
             Shortcut::ReopenTab => {
                 if let Some(tab) = self.tabs.take_closed() {
                     self.open_tab(tab.url, true);
+                    self.tabs.set_pinned(self.tabs.active().id, tab.pinned);
                 }
             }
             Shortcut::NextTab | Shortcut::PreviousTab => {
@@ -969,6 +988,9 @@ impl Browser {
         for link in platform::take_links() {
             self.open_link(&link);
         }
+        if self.favicons.receive(self.egui_state.egui_ctx()) {
+            self.window.request_redraw();
+        }
         let update = self.updater.as_ref().map(Updater::status);
         if update != self.update {
             self.update = update;
@@ -1001,10 +1023,9 @@ impl Browser {
                 self.save_soon();
             }
             Event::Icon { url, png } => {
-                // An icon on disk also tells that the site was visited.
-                let keep = self.settings.history || self.bookmarks.iter().any(|b| b.url == url);
-                let context = self.egui_state.egui_ctx();
-                self.favicons.set(context, &url, &png, keep);
+                // The list of open tabs is on disk as well. Closing RustySearch deletes the icons
+                // that nothing needs any more.
+                self.favicons.set(self.egui_state.egui_ctx(), &url, &png);
             }
             Event::Loading(id, loading) => {
                 if let Some(tab) = self.tabs.get_mut(id) {

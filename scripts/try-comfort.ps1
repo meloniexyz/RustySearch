@@ -1,5 +1,5 @@
 # Checks what makes browsing comfortable: site icons, links that open in the background, links from
-# other programs, the menu of a tab, finding text, and suggestions in the address bar.
+# other programs, the menu of a tab, finding text, suggestions in the address bar, and pinned tabs.
 param(
     [Parameter(Mandatory)][string]$Program,
     [Parameter(Mandatory)][string]$Output
@@ -116,7 +116,7 @@ try {
     # Mute it, and find text while the address bar has the focus.
     Click 100 20 8
     Wait-Until 'the menu opens again without moving the mouse' { [Pointer]::FindWindow('#32768', $null) -ne [IntPtr]::Zero }
-    Send '{DOWN}{DOWN}{DOWN}{ENTER}'
+    Send '{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'
     Save-Screen 'muted'
     Send '^l'
     Send '^f'
@@ -135,12 +135,42 @@ try {
     $null = $browser.CloseMainWindow()
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close' }
     if ($browser.ExitCode -ne 0) { throw "RustySearch ended with $($browser.ExitCode)" }
-    $failures = Select-String -Path "$Output\log.txt" -Pattern 'could not', 'too old'
+
+    # A tab that is still asleep has an icon too, although nothing was saved for its site.
+    $icon = [IO.File]::Create("$PSScriptRoot\favicon.ico")
+    [Drawing.SystemIcons]::Information.Save($icon)
+    $icon.Close()
+    Set-Content "$env:RUSTYSEARCH_DATA\session.json" "{`"tabs`":[{`"title`":`"Start`",`"url`":`"$start`"},{`"title`":`"asleep`",`"url`":`"http://localhost:9334/comfort.html?asleep`"}],`"active`":0}"
+    $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log2.txt"
+    $null = $browser.Handle
+    Wait-Until 'the tabs come back' { (Get-Title) -eq 'Start - RustySearch' }
+    Wait-Until 'the sleeping tab has an icon' { Test-Path "$env:RUSTYSEARCH_DATA\icons\site-localhost_9334.png" }
+    $window = $browser.MainWindowHandle
+    $null = [Pointer]::MoveWindow($window, 40, 40, 940, 660, $true)
+    $null = [Pointer]::SetForegroundWindow($window)
+    Start-Sleep 1
+    $corner = New-Object Pointer+Point
+    $null = [Pointer]::ClientToScreen($window, [ref]$corner)
+    Click 330 20 8
+    Wait-Until 'the menu of the sleeping tab opens' { [Pointer]::FindWindow('#32768', $null) -ne [IntPtr]::Zero }
+    # Reload cannot be used on it, but still counts.
+    Send '{DOWN}{DOWN}{DOWN}{ENTER}'
+    Wait-Until 'the tab is pinned in front' {
+        $tabs = (Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json).tabs
+        $tabs.Count -eq 2 -and $tabs[0].title -eq 'asleep' -and $tabs[0].pinned
+    }
+    Save-Screen 'pinned'
+    Click 28 20
+    Wait-Until 'a click opens the pinned tab' { (Get-Title) -eq 'asleep - RustySearch' }
+    $null = $browser.CloseMainWindow()
+    if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close the second time' }
+    $failures = Select-String -Path "$Output\log.txt", "$Output\log2.txt" -Pattern 'could not', 'too old'
     if ($failures) { throw "the log has errors: $failures" }
 }
 finally {
     if (-not $browser.HasExited) { $browser.Kill() }
     $server.Kill()
-    Get-Content "$Output\log.txt"
+    Get-Content "$Output\log.txt", "$Output\log2.txt" -ErrorAction SilentlyContinue
+    Remove-Item "$PSScriptRoot\favicon.ico" -ErrorAction SilentlyContinue
     Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
 }

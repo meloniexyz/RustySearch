@@ -4,20 +4,28 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Cursor;
+use std::io::{self, Cursor, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureId, TextureOptions};
-use url::Url;
+use url::{Position, Url};
+
+use crate::engine::Waker;
+use crate::platform;
 
 /// Enough for a sharp picture at twice the normal size.
 const SIZE: usize = 32;
 const LARGEST: u32 = 1024;
+const LARGEST_FILE: usize = 1024 * 1024;
 
 pub struct Favicons {
     folder: PathBuf,
     /// Sites without a picture are in here as well, so that the disk is asked only once.
     loaded: RefCell<HashMap<String, Option<TextureHandle>>>,
+    /// Pictures that were asked for without opening their pages.
+    fetched: Option<Receiver<(String, Vec<u8>)>>,
 }
 
 impl Favicons {
@@ -25,7 +33,55 @@ impl Favicons {
         Self {
             folder,
             loaded: RefCell::default(),
+            fetched: None,
         }
+    }
+
+    /// Asks the sites of these pages for the pictures that are missing, in the background.
+    pub fn fetch<'a>(&mut self, urls: impl Iterator<Item = &'a str>, waker: Waker) {
+        let mut asked = HashSet::new();
+        let missing: Vec<(String, String)> = urls
+            .filter(|url| {
+                file_name(url)
+                    .is_some_and(|name| !self.folder.join(&name).is_file() && asked.insert(name))
+            })
+            .filter_map(|url| Some((url.to_owned(), usual_address(url)?)))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        self.fetched = Some(receiver);
+        thread::spawn(move || {
+            for (url, icon) in missing {
+                let mut file = Limited(Vec::new());
+                match platform::fetch(&icon, &mut file) {
+                    Ok(()) => {
+                        if sender.send((url, file.0)).is_err() {
+                            return;
+                        }
+                        waker.wake();
+                    }
+                    Err(error) => log::info!("no site icon at {icon}: {error}"),
+                }
+            }
+        });
+    }
+
+    /// Takes in the pictures that have arrived since the last call. Returns whether there were any.
+    pub fn receive(&self, context: &Context) -> bool {
+        let Some(fetched) = &self.fetched else {
+            return false;
+        };
+        let mut any = false;
+        for (url, bytes) in fetched.try_iter() {
+            // The page may have been opened in the meantime, and its own picture is better.
+            if self.get(context, &url).is_none() {
+                self.set(context, &url, &bytes);
+                any = true;
+            }
+        }
+        any
     }
 
     pub fn get(&self, context: &Context, url: &str) -> Option<TextureId> {
@@ -42,23 +98,21 @@ impl Favicons {
         id
     }
 
-    /// Takes a picture, as a PNG file, from the page at `url`. `keep` saves it for later.
-    pub fn set(&self, context: &Context, url: &str, bytes: &[u8], keep: bool) {
+    /// Takes a picture, as a PNG or ICO file, from the page at `url`, and keeps it for later.
+    pub fn set(&self, context: &Context, url: &str, bytes: &[u8]) {
         let Some(name) = file_name(url) else {
             return;
         };
         let Some(texture) = texture(context, &name, bytes) else {
             return;
         };
-        if keep {
-            let path = self.folder.join(&name);
-            if fs::read(&path).is_ok_and(|before| before == bytes) {
-                return;
-            }
-            let result = fs::create_dir_all(&self.folder).and_then(|()| fs::write(&path, bytes));
-            if let Err(error) = result {
-                log::error!("could not save a site icon: {error}");
-            }
+        let path = self.folder.join(&name);
+        if fs::read(&path).is_ok_and(|before| before == bytes) {
+            return;
+        }
+        let result = fs::create_dir_all(&self.folder).and_then(|()| fs::write(&path, bytes));
+        if let Err(error) = result {
+            log::error!("could not save a site icon: {error}");
         }
         self.loaded.borrow_mut().insert(name, Some(texture));
     }
@@ -83,6 +137,31 @@ impl Favicons {
     }
 }
 
+/// Where a site has its picture unless its pages say otherwise.
+fn usual_address(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| {
+        let host = &url[Position::BeforeHost..Position::AfterPort];
+        format!("{}://{host}/favicon.ico", url.scheme())
+    })
+}
+
+/// Stops a download that is too large to be a small picture.
+struct Limited(Vec<u8>);
+
+impl Write for Limited {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.0.len() + data.len() > LARGEST_FILE {
+            return Err(io::Error::other("the file is too large"));
+        }
+        self.0.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// One file for each site. The start keeps clear of names that Windows does not allow.
 fn file_name(url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
@@ -104,6 +183,10 @@ fn texture(context: &Context, name: &str, bytes: &[u8]) -> Option<TextureHandle>
 }
 
 fn decode(bytes: &[u8]) -> Result<ColorImage, String> {
+    // The start of every ICO file.
+    if bytes.starts_with(&[0, 0, 1, 0]) {
+        return decode_ico(bytes).map_err(|error| error.to_string());
+    }
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
@@ -126,6 +209,44 @@ fn decode(bytes: &[u8]) -> Result<ColorImage, String> {
         })
         .collect();
     Ok(shrink(&pixels, width as usize, height as usize))
+}
+
+/// Takes the smallest picture in the file that is large enough, or else the largest.
+fn decode_ico(bytes: &[u8]) -> io::Result<ColorImage> {
+    // Real files have all sorts of things in the reserved byte of an entry. Only this reader minds.
+    let mut bytes = bytes.to_vec();
+    let count = bytes
+        .get(4..6)
+        .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+    for entry in 0..usize::from(count) {
+        if let Some(reserved) = bytes.get_mut(6 + entry * 16 + 3) {
+            *reserved = 0;
+        }
+    }
+    let file = ico::IconDir::read(Cursor::new(bytes))?;
+    let entry = file
+        .entries()
+        .iter()
+        .min_by_key(|entry| {
+            let width = entry.width() as usize;
+            // Of the same size, the one with the most colours.
+            let colors = std::cmp::Reverse(entry.bits_per_pixel());
+            (width < SIZE, width.abs_diff(SIZE), colors)
+        })
+        .ok_or_else(|| io::Error::other("the file is empty"))?;
+    let image = entry.decode()?;
+    let pixels: Vec<Color32> = image
+        .rgba_data()
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a))
+        .collect();
+    Ok(shrink(
+        &pixels,
+        image.width() as usize,
+        image.height() as usize,
+    ))
 }
 
 /// Averages the pixels of a picture that is larger than it will ever be shown.
@@ -179,16 +300,43 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_best_picture_of_an_ico_file() {
+        let mut file = ico::IconDir::new(ico::ResourceType::Icon);
+        for (size, color) in [(16, [255, 0, 0, 255]), (48, [0, 255, 0, 255]), (64, [0; 4])] {
+            let data = color.repeat((size * size) as usize);
+            let image = ico::IconImage::from_rgba_data(size, size, data);
+            file.add_entry(ico::IconDirEntry::encode_as_bmp(&image).unwrap());
+        }
+        let mut bytes = Vec::new();
+        file.write(&mut bytes).unwrap();
+        bytes[6 + 16 + 3] = 30;
+        let image = decode(&bytes).unwrap();
+        assert_eq!(image.size, [SIZE, SIZE]);
+        assert!(image.pixels.iter().all(|pixel| *pixel == Color32::GREEN));
+        assert!(decode(&bytes[..100]).is_err());
+    }
+
+    #[test]
+    fn asks_sites_at_the_usual_address() {
+        assert_eq!(
+            usual_address("https://me:secret@a.example:81/b/c?d").unwrap(),
+            "https://a.example:81/favicon.ico"
+        );
+        assert_eq!(usual_address("file:///c:/a.html"), None);
+        let mut file = Limited(Vec::new());
+        assert!(file.write_all(&[0; LARGEST_FILE]).is_ok());
+        assert!(file.write_all(&[0]).is_err());
+    }
+
+    #[test]
     fn remembers_pictures_by_site() {
         let context = Context::default();
         let folder = temporary_store("favicons").path("icons");
         let icons = Favicons::new(folder.clone());
         let picture = picture(16, [1, 2, 3, 255]);
-        icons.set(&context, "https://a.example/page", &picture, true);
-        icons.set(&context, "https://b.example/", &picture, true);
-        icons.set(&context, "https://c.example/", &picture, false);
+        icons.set(&context, "https://a.example/page", &picture);
+        icons.set(&context, "https://b.example/", &picture);
         assert!(icons.get(&context, "https://a.example/other").is_some());
-        assert!(icons.get(&context, "https://c.example/").is_some());
 
         let icons = Favicons::new(folder);
         assert!(icons.get(&context, "https://a.example/").is_some());

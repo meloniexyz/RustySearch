@@ -1097,15 +1097,17 @@ impl Inner {
     fn read_icon(self: &Rc<Self>, webview: &ICoreWebView2) -> Result<()> {
         let webview = webview.cast::<ICoreWebView2_15>()?;
         // Without an address, WebView2 would hand over a grey globe.
-        if text(|value| unsafe { webview.FaviconUri(value) })?.is_empty() {
+        let icon = text(|value| unsafe { webview.FaviconUri(value) })?;
+        let url = text(|value| unsafe { webview.Source(value) })?;
+        log::debug!("the icon of {url} is {icon:?}");
+        if icon.is_empty() {
             return Ok(());
         }
-        let url = text(|value| unsafe { webview.Source(value) })?;
         let inner = self.clone();
         let handler = GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
             match result.and_then(|()| stream.map_or(Ok(Vec::new()), |stream| read_all(&stream))) {
                 Ok(png) if !png.is_empty() => inner.send(Event::Icon { url, png }),
-                Ok(_) => {}
+                Ok(_) => log::debug!("the icon of {url} is not there"),
                 Err(error) => log::warn!("could not get a site icon: {error}"),
             }
             Ok(())

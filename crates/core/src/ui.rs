@@ -26,6 +26,8 @@ const SIDEBAR_WIDTH: f32 = 236.0;
 pub const TAB_STRIP_HEIGHT: f32 = 40.0;
 const TOOLBAR_HEIGHT: f32 = 44.0;
 const ROW_HEIGHT: f32 = 34.0;
+/// Room for the icon and nothing else.
+const PINNED_TAB_WIDTH: f32 = 40.0;
 const TAB_WIDTH: std::ops::RangeInclusive<f32> = 64.0..=220.0;
 const WINDOW_BUTTON_WIDTH: f32 = 46.0;
 /// Always left free next to the tabs, to drag the window by.
@@ -286,18 +288,26 @@ fn tab_strip(
     let taken = WINDOW_BUTTON_WIDTH * 3.0 + DRAG_WIDTH + new_tab.x + 8.0;
     let room = (strip.right() - taken - left).max(*TAB_WIDTH.start());
     let count = view.tabs.iter().count();
-    let width = (room / count as f32).clamp(*TAB_WIDTH.start(), *TAB_WIDTH.end());
-    let visible = ((room / width) as usize).clamp(1, count);
+    // Pinned tabs are always in view. The others get the room that is left.
+    let pinned = view.tabs.pinned();
+    let loose = count - pinned;
+    let pin_width =
+        ((room - *TAB_WIDTH.start()) / pinned.max(1) as f32).clamp(1.0, PINNED_TAB_WIDTH);
+    let pins_end = left + pinned as f32 * pin_width;
+    let room = room - (pins_end - left);
+    let width = (room / loose.max(1) as f32).clamp(*TAB_WIDTH.start(), *TAB_WIDTH.end());
+    let visible = ((room / width) as usize).max(1).min(loose);
 
     // The wheel moves through tabs that do not fit. Otherwise the active one stays in view.
     let active = view.tabs.active().id;
     if editing.strip_seen != (active, count) {
         editing.strip_seen = (active, count);
         let index = view.tabs.iter().position(|tab| tab.id == active);
-        let index = index.unwrap_or_default();
-        editing.first_tab = editing
-            .first_tab
-            .clamp((index + 1).saturating_sub(visible), index);
+        if let Some(index) = index.unwrap_or_default().checked_sub(pinned) {
+            editing.first_tab = editing
+                .first_tab
+                .clamp((index + 1).saturating_sub(visible), index);
+        }
     }
     if ui.rect_contains_pointer(strip) {
         ui.input(|input| {
@@ -312,7 +322,7 @@ fn tab_strip(
             }
         });
     }
-    editing.first_tab = editing.first_tab.min(count - visible);
+    editing.first_tab = editing.first_tab.min(loose - visible);
 
     // While a tab is dragged, the strip already shows the order that letting go would give.
     let mut order: Vec<&Tab> = view.tabs.iter().collect();
@@ -321,12 +331,20 @@ fn tab_strip(
         && let Some(from) = order.iter().position(|tab| tab.id == drag.tab)
         && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
     {
+        // A pinned tab moves among the pinned ones, and any other among the rest.
+        let (start, width, places) = if from < pinned {
+            (left, pin_width, pinned)
+        } else {
+            (pins_end, width, visible)
+        };
         let x = pointer.x - drag.grip * width;
-        let last = left + (visible - 1) as f32 * width;
-        let first = if x < left - 4.0 {
+        let last = start + (places - 1) as f32 * width;
+        let first = if from < pinned {
+            editing.first_tab
+        } else if x < start - 4.0 {
             editing.first_tab.saturating_sub(1)
         } else if x > last + 4.0 {
-            (editing.first_tab + 1).min(count - visible)
+            (editing.first_tab + 1).min(loose - visible)
         } else {
             editing.first_tab
         };
@@ -339,15 +357,21 @@ fn tab_strip(
             let wait = std::time::Duration::from_secs_f64(drag.scroll_at - now);
             ui.ctx().request_repaint_after(wait);
         }
-        let x = x.clamp(left, last);
-        let to = editing.first_tab + ((x - left) / width).round() as usize;
+        let x = x.clamp(start, last);
+        let before = if from < pinned {
+            0
+        } else {
+            pinned + editing.first_tab
+        };
+        let to = before + ((x - start) / width).round() as usize;
         let tab = order.remove(from);
         order.insert(to, tab);
         held = Some((tab, x, to));
     }
 
-    let shown = editing.first_tab..editing.first_tab + visible;
-    let mut places = Vec::with_capacity(visible);
+    let first = pinned + editing.first_tab;
+    let shown = first..first + visible;
+    let mut places = Vec::with_capacity(pinned + visible);
     for (slot, tab) in order.iter().enumerate() {
         let mut place = slot as f32;
         if let Some((held, ..)) = held {
@@ -358,14 +382,17 @@ fn tab_strip(
                 continue;
             }
         }
-        if shown.contains(&slot) {
-            places.push((*tab, left + (place - shown.start as f32) * width));
+        if slot < pinned {
+            places.push((*tab, left + place * pin_width));
+        } else if shown.contains(&slot) {
+            places.push((*tab, pins_end + (place - first as f32) * width));
         }
     }
     // The dragged tab comes last, so that it is on top.
     places.extend(held.map(|(tab, x, _)| (tab, x)));
 
     for (tab, x) in places {
+        let width = if tab.pinned { pin_width } else { width };
         let rect = Rect::from_min_max(pos2(x, strip.top() + 6.0), pos2(x + width, strip.bottom()));
         let held = held.filter(|(held, ..)| held.id == tab.id);
         controls.push(rect);
@@ -375,7 +402,8 @@ fn tab_strip(
             _ => match view.favicons.get(ui.ctx(), &tab.url) {
                 // A sleeping tab looks faded.
                 Some(icon) if !tab.awake => Lead::Asleep(icon),
-                None if !tab.awake && !tab.is_blank() => Lead::Icon(Icon::Moon),
+                // A pinned tab has no title next to it, so it needs its letter to be told apart.
+                None if !tab.awake && !tab.is_blank() && !tab.pinned => Lead::Icon(Icon::Moon),
                 icon => Lead::Site(icon),
             },
         };
@@ -389,7 +417,8 @@ fn tab_strip(
                     &tab.label(),
                     lead,
                     Shape::Tab { selected },
-                    Some("Close tab"),
+                    // On a pinned tab, it would take the place of the icon.
+                    (!tab.pinned).then_some("Close tab"),
                 )
             })
             .inner;
@@ -415,7 +444,7 @@ fn tab_strip(
                     .animate_value_with_time(place_id(tab), slot as f32, 0.0);
             }
             actions.push(Action::SelectTab(tab.id));
-        } else if (tab.audio || tab.muted) && view.engine.can_mute() && {
+        } else if (tab.audio || tab.muted) && !tab.pinned && view.engine.can_mute() && {
             let rect = Rect::from_center_size(lead_center(rect), vec2(24.0, 24.0));
             let id = ui.id().with(("mute", tab.id));
             let label = if tab.muted { "Unmute tab" } else { "Mute tab" };
@@ -433,7 +462,7 @@ fn tab_strip(
         }
     }
 
-    let end = left + visible as f32 * width;
+    let end = pins_end + visible as f32 * width;
     let button = Rect::from_min_size(pos2(end + 6.0, strip.top() + 8.0), new_tab);
     controls.push(button);
     if icon_button_at(ui, palette, button, Icon::Plus, "New tab", true).clicked() {
@@ -718,9 +747,10 @@ fn item(
     result
 }
 
-/// The middle of the icon at the start of a tab or a row.
+/// The middle of the icon at the start of a tab or a row. A pinned tab is no wider than its icon.
 fn lead_center(rect: Rect) -> egui::Pos2 {
-    pos2(rect.left() + 20.0, rect.center().y)
+    let x = (rect.width() / 2.0).min(PINNED_TAB_WIDTH / 2.0);
+    pos2(rect.left() + x, rect.center().y)
 }
 
 /// All of a texture.
@@ -1381,6 +1411,7 @@ mod tests {
             let tabs = (1..=count).map(|number| SavedTab {
                 title: String::new(),
                 url: number.to_string(),
+                pinned: false,
             });
             let mut strip = Self {
                 context: egui::Context::default(),
@@ -1630,6 +1661,43 @@ mod tests {
         strip.hold(100.0, 330.0);
         strip.button(330.0, false);
         assert_eq!(strip.order(), "3 2");
+    }
+
+    #[test]
+    fn pinned_tabs_are_narrow_and_keep_to_themselves() {
+        let mut strip = Strip::new(4);
+        let ids: Vec<_> = strip.tabs.iter().map(|tab| tab.id).collect();
+        strip.tabs.set_pinned(ids[0], true);
+        strip.tabs.set_pinned(ids[1], true);
+        strip.frame(Vec::new());
+        // The pinned ones start at 8 and 48, and the others at 88 and 308.
+        strip.hold(28.0, 500.0);
+        strip.button(500.0, false);
+        assert_eq!(strip.order(), "2 1 3 4");
+        strip.hold(400.0, 20.0);
+        strip.button(20.0, false);
+        assert_eq!(strip.order(), "2 1 4 3");
+        assert_eq!(strip.tabs.active().url, "4");
+        strip.point(28.0);
+        strip.button(28.0, true);
+        strip.button(28.0, false);
+        assert_eq!(strip.tabs.active().url, "2");
+    }
+
+    #[test]
+    fn pinned_tabs_leave_room_for_the_others() {
+        let mut strip = Strip::new(60);
+        let ids: Vec<_> = strip.tabs.iter().map(|tab| tab.id).collect();
+        for id in &ids[..59] {
+            strip.tabs.set_pinned(*id, true);
+        }
+        strip.frame(Vec::new());
+        let last = strip.editing.strip_controls.iter().rev().nth(1).unwrap();
+        assert!(last.right() < 1000.0 - WINDOW_BUTTON_WIDTH * 3.0);
+
+        // Nothing but pinned tabs.
+        strip.tabs.set_pinned(ids[59], true);
+        strip.frame(Vec::new());
     }
 
     #[test]

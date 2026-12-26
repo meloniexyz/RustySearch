@@ -132,6 +132,8 @@ pub struct Bookmark {
 pub struct SavedTab {
     pub title: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
