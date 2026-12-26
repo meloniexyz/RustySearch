@@ -26,18 +26,6 @@ public static class Pointer {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, IntPtr extra);
-    [StructLayout(LayoutKind.Sequential)] public struct Gui { public int Size, Flags; public IntPtr Active, Focus, Capture, Menu, Move, Caret; public int A, B, C, D; }
-    [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(int thread, ref Gui info);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr w, int how);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr w, System.Text.StringBuilder name, int size);
-    static string Name(IntPtr w) { var b = new System.Text.StringBuilder(200); GetClassName(w, b, 200); return w + " " + b + (IsWindowVisible(w) ? "" : " hidden"); }
-    public static string Where() {
-        var info = new Gui(); info.Size = Marshal.SizeOf(typeof(Gui)); GetGUIThreadInfo(0, ref info);
-        var front = GetForegroundWindow();
-        return "front " + Name(front) + ", owner " + Name(GetAncestor(front, 3)) + ", focus " + Name(info.Focus);
-    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string name, string title);
 }
 '@
@@ -130,17 +118,6 @@ try {
     Wait-Until 'the menu opens again without moving the mouse' { [Pointer]::FindWindow('#32768', $null) -ne [IntPtr]::Zero }
     Send '{DOWN}{DOWN}{DOWN}{ENTER}'
     Save-Screen 'muted'
-    function Probe($What) { Start-Sleep 1; "PROBE $What : $([Pointer]::Where())" }
-    Probe 'at first'
-    foreach ($way in 'page', 'address') {
-        Click 300 400
-        Probe "$way, page clicked"
-        if ($way -eq 'address') { Send '^l'; Probe "$way, Ctrl+L" }
-        Send '^f'; Probe "$way, Ctrl+F"
-        Send 'words'; Send '{ESC}'; Probe "$way, Esc"
-        Send '^l'; Probe "$way, Ctrl+L after"
-    }
-    Click 300 400
     Send '^l'
     Send '^f'
     Send 'words'

@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,13 +34,15 @@ use windows::Win32::System::Threading::{
     GetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, SetPriorityClass,
 };
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_OEM_COMMA,
     VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOTOWNER, GetAncestor, GetForegroundWindow, SetForegroundWindow,
+    EVENT_OBJECT_HIDE, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, IsWindowVisible,
+    OBJID_WINDOW, SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, PWSTR, Result, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -116,6 +118,23 @@ struct NewBlocker {
     test: Option<ICoreWebView2Controller>,
 }
 
+/// Calls [`window_hidden`] whenever WebView2 hides one of its windows.
+struct HideWatch {
+    process: u32,
+    hook: HWINEVENTHOOK,
+}
+
+impl Drop for HideWatch {
+    fn drop(&mut self) {
+        let _ = unsafe { UnhookWinEvent(self.hook) };
+    }
+}
+
+thread_local! {
+    /// For [`window_hidden`], as Windows cannot pass anything along to it.
+    static ENGINE: RefCell<Weak<Inner>> = RefCell::default();
+}
+
 struct Inner {
     window: HWND,
     waker: Waker,
@@ -136,6 +155,7 @@ struct Inner {
     exporting: Cell<bool>,
     /// When a link was last clicked in the way that opens it in the background.
     background_click: Cell<Option<Instant>>,
+    hide_watch: RefCell<Option<HideWatch>>,
 }
 
 pub struct WebView2(Rc<Inner>);
@@ -165,7 +185,9 @@ impl WebView2 {
             new_blocker: RefCell::default(),
             exporting: Cell::new(false),
             background_click: Cell::new(None),
+            hide_watch: RefCell::default(),
         });
+        ENGINE.set(Rc::downgrade(&inner));
         Ok(Self(inner))
     }
 
@@ -499,6 +521,7 @@ impl Inner {
         };
 
         report("set the theme", self.apply_theme(&page));
+        report("watch the windows of WebView2", self.watch_windows(&page));
         self.listen(tab, &page)?;
         self.apply_visibility(tab, &page);
         // Sign-ins have to be in place before the first page loads.
@@ -523,6 +546,27 @@ impl Inner {
             },
         ));
         unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(SCRIPTS), &handler) }
+    }
+
+    fn watch_windows(&self, page: &OpenPage) -> Result<()> {
+        let mut process = 0;
+        unsafe { page.webview.BrowserProcessId(&mut process)? };
+        let mut watch = self.hide_watch.borrow_mut();
+        if watch.as_ref().is_none_or(|watch| watch.process != process) {
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_HIDE,
+                    EVENT_OBJECT_HIDE,
+                    None,
+                    Some(window_hidden),
+                    process,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            };
+            *watch = Some(HideWatch { process, hook });
+        }
+        Ok(())
     }
 
     /// Opens the first address of a page, once the ad blocker is there.
@@ -1114,6 +1158,40 @@ impl Inner {
             }
             // WebView2 restarts its other processes by itself.
             _ => {}
+        }
+    }
+}
+
+/// WebView2's find bar is a window of its own. When it closes, it only becomes invisible, and goes on
+/// getting every key that is pressed. This gives the keyboard back to the page.
+unsafe extern "system" fn window_hidden(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hidden: HWND,
+    object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let Some(engine) = ENGINE.with_borrow(Weak::upgrade) else {
+        return;
+    };
+    unsafe {
+        if object != OBJID_WINDOW.0
+            || hidden != GetForegroundWindow()
+            || IsWindowVisible(hidden).as_bool()
+            || GetAncestor(hidden, GA_ROOTOWNER) != engine.window
+        {
+            return;
+        }
+        let taken = SetForegroundWindow(engine.window).as_bool();
+        log::debug!("the find bar kept the keyboard, taken back: {taken}");
+        if let Some(page) = engine.shown.get().and_then(|tab| engine.page(tab)) {
+            report(
+                "focus the page",
+                page.controller
+                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC),
+            );
         }
     }
 }
