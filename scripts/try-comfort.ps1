@@ -9,7 +9,6 @@ New-Item -ItemType Directory -Force $Output | Out-Null
 $Output = (Resolve-Path $Output).Path
 $env:RUSTYSEARCH_DATA = Join-Path $Output 'data'
 $env:RUST_LOG = 'info'
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9335'
 New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
 Set-Content "$env:RUSTYSEARCH_DATA\settings.json" '{"welcomed":true}'
 $start = 'http://127.0.0.1:9334/comfort.html'
@@ -32,8 +31,9 @@ public static class Pointer {
 '@
 $null = [Pointer]::SetProcessDPIAware()
 
-function Get-Pages {
-    try { @((Invoke-RestMethod 'http://127.0.0.1:9335/json') | Where-Object type -eq 'page') } catch { @() }
+# RustySearch saves its tabs a few seconds after they change.
+function Get-TabCount {
+    try { (Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json).tabs.Count } catch { 0 }
 }
 function Save-Screen($Name) {
     $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -79,14 +79,14 @@ try {
     Wait-Until 'the site icon is saved' { Test-Path "$env:RUSTYSEARCH_DATA\icons\site-127.0.0.1_9334.png" }
 
     Click 200 180 32
-    Wait-Until 'a middle click opens a tab' { (Get-Pages).Count -eq 2 }
+    Wait-Until 'a middle click opens a tab' { (Get-TabCount) -eq 2 }
     Start-Sleep 1
     if ((Get-Title) -ne 'Start - RustySearch') { throw "a middle click brought $(Get-Title) to the front" }
 
     [Pointer]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
     Click 200 180
     [Pointer]::keybd_event(0x11, 0, 2, [IntPtr]::Zero)
-    Wait-Until 'Ctrl and a click open a tab' { (Get-Pages).Count -eq 3 }
+    Wait-Until 'Ctrl and a click open a tab' { (Get-TabCount) -eq 3 }
     Start-Sleep 1
     if ((Get-Title) -ne 'Start - RustySearch') { throw "Ctrl and a click brought $(Get-Title) to the front" }
 
@@ -111,7 +111,7 @@ try {
     if ($used -gt 600) { throw 'the open menu keeps the processor busy' }
     # Up from the end: Reopen closed tab cannot be used yet but still counts, then the one we want.
     Send '{UP}{UP}{UP}{ENTER}'
-    Wait-Until 'the other tabs close' { (Get-Pages).Count -eq 1 -and (Get-Title) -eq 'Start - RustySearch' }
+    Wait-Until 'the other tabs close' { (Get-TabCount) -eq 1 -and (Get-Title) -eq 'Start - RustySearch' }
 
     # Mute it, and find text while the address bar has the focus.
     Click 100 20 8
