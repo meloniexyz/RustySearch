@@ -35,6 +35,19 @@ jobs:
       - name: Open and close tabs
         shell: pwsh
         run: ./scripts/try-tabs.ps1 -Program target/release/rustysearch.exe -Output try/tabs
+      # GitHub's machines come with an old WebView2 that never updates itself.
+      - name: Update WebView2
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          "Before: $((Get-ItemProperty $key).pv)"
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+          $setup = Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -PassThru -Wait
+          "After: $((Get-ItemProperty $key).pv), code $($setup.ExitCode)"
+          Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" | Select-Object Name
+      - name: Use icons, links, menus and suggestions
+        shell: pwsh
+        run: ./scripts/try-comfort.ps1 -Program target/release/rustysearch.exe -Output try/comfort
       - uses: actions/upload-artifact@v4
         if: always()
         with:

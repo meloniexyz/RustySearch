@@ -2,14 +2,17 @@
 //! returns what the user asked for as [`Action`]s.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use egui::{
     Align, Align2, CentralPanel, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin,
-    Panel, Rect, Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo,
-    WidgetType, pos2, vec2,
+    Panel, Rect, Response, RichText, ScrollArea, Sense, Stroke, TextEdit, TextureId, Ui,
+    WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use crate::engine::{EngineKind, TabId};
+use crate::favicons::Favicons;
+use crate::history::{self, Completion, History, Suggestion};
 use crate::icons::Icon;
 use crate::omnibox;
 use crate::store::{Bookmark, SearchEngine, Settings, Theme};
@@ -37,6 +40,9 @@ pub enum Action {
     NewTab,
     SelectTab(TabId),
     CloseTab(TabId),
+    ToggleMute(TabId),
+    /// Show the menu of a tab at the mouse pointer.
+    TabMenu(TabId),
     /// Put a tab at this position.
     MoveTab(TabId, usize),
     /// Go to an address or search, from the text as typed.
@@ -66,6 +72,8 @@ pub enum Action {
     CloseWindow,
     CheckForUpdates,
     InstallUpdate,
+    ClearHistory,
+    ChooseDefaultBrowser,
 }
 
 /// What the interface needs to know to draw itself.
@@ -75,6 +83,8 @@ pub struct View<'a> {
     pub settings: &'a Settings,
     pub tabs: &'a Tabs,
     pub bookmarks: &'a [Bookmark],
+    pub history: &'a History,
+    pub favicons: &'a Favicons,
     pub settings_open: bool,
     pub fullscreen: bool,
     pub maximized: bool,
@@ -107,6 +117,12 @@ pub struct Editing {
     address: String,
     address_focused: bool,
     focus_address: bool,
+    /// What the user typed, without what was added to finish it.
+    typed: String,
+    completion: Option<Completion>,
+    suggestions: Vec<Suggestion>,
+    /// The suggestion picked with the arrow keys.
+    chosen: Option<usize>,
     search: String,
     last_tab: Option<TabId>,
     open_folders: HashSet<String>,
@@ -124,6 +140,34 @@ pub struct Editing {
 impl Editing {
     pub fn focus_address(&mut self) {
         self.focus_address = true;
+    }
+
+    /// Whether the list of suggestions is open.
+    pub fn suggesting(&self) -> bool {
+        !self.suggestions.is_empty()
+    }
+
+    fn stop_suggesting(&mut self) {
+        self.typed.clear();
+        self.completion = None;
+        self.suggestions.clear();
+        self.chosen = None;
+    }
+
+    /// Moves through the suggestions. What was typed comes before the first and after the last.
+    fn choose_next(&mut self, down: bool) {
+        let count = self.suggestions.len();
+        self.chosen = match (self.chosen, down) {
+            (None, true) => Some(0),
+            (None, false) => Some(count - 1),
+            (Some(index), true) => Some(index + 1).filter(|index| *index < count),
+            (Some(index), false) => index.checked_sub(1),
+        };
+        let text = match self.chosen {
+            Some(index) => &self.suggestions[index].url,
+            None => &self.typed,
+        };
+        self.address.clone_from(text);
     }
 }
 
@@ -162,6 +206,25 @@ pub fn show(
             .show_separator_line(false)
             .frame(plain.inner_margin(Margin::symmetric(10, 6)))
             .show_inside(ui, |ui| toolbar(ui, view, palette, editing, &mut actions));
+        if editing.suggesting() {
+            let height = editing.suggestions.len() as f32 * ROW_HEIGHT + 8.0;
+            Panel::top("suggestions")
+                .exact_size(height)
+                .show_separator_line(false)
+                .frame(plain.inner_margin(Margin {
+                    left: 10,
+                    right: 10,
+                    top: 0,
+                    bottom: 8,
+                }))
+                .show_inside(ui, |ui| {
+                    suggestion_list(ui, view, palette, editing, &mut actions);
+                });
+            // The address bar closes the list in the next frame.
+            if !editing.address_focused {
+                ui.ctx().request_repaint();
+            }
+        }
         if let Some(notice) = view.notice {
             Panel::top("notice")
                 .show_separator_line(false)
@@ -307,9 +370,14 @@ fn tab_strip(
         let held = held.filter(|(held, ..)| held.id == tab.id);
         controls.push(rect);
         let lead = match tab {
+            Tab { muted: true, .. } => Lead::Icon(Icon::Muted),
             Tab { audio: true, .. } => Lead::Icon(Icon::Sound),
-            Tab { awake: false, .. } if !tab.is_blank() => Lead::Icon(Icon::Moon),
-            _ => Lead::Letter,
+            _ => match view.favicons.get(ui.ctx(), &tab.url) {
+                // A sleeping tab looks faded.
+                Some(icon) if !tab.awake => Lead::Asleep(icon),
+                None if !tab.awake && !tab.is_blank() => Lead::Icon(Icon::Moon),
+                icon => Lead::Site(icon),
+            },
         };
         let selected = held.is_some() || tab.id == active && !view.settings_open;
         let result = ui
@@ -347,6 +415,17 @@ fn tab_strip(
                     .animate_value_with_time(place_id(tab), slot as f32, 0.0);
             }
             actions.push(Action::SelectTab(tab.id));
+        } else if (tab.audio || tab.muted) && view.engine.can_mute() && {
+            let rect = Rect::from_center_size(lead_center(rect), vec2(24.0, 24.0));
+            let id = ui.id().with(("mute", tab.id));
+            let label = if tab.muted { "Unmute tab" } else { "Mute tab" };
+            let response = ui.interact(rect, id, Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+            response.clicked()
+        } {
+            actions.push(Action::ToggleMute(tab.id));
+        } else if result.secondary_clicked {
+            actions.push(Action::TabMenu(tab.id));
         } else if result.removed || result.middle_clicked {
             actions.push(Action::CloseTab(tab.id));
         } else if result.clicked {
@@ -440,7 +519,7 @@ fn bookmark_list(
         let (loose, filed): (Vec<_>, Vec<_>) =
             view.bookmarks.iter().partition(|b| b.folder.is_empty());
         for bookmark in loose {
-            bookmark_row(ui, palette, bookmark, actions);
+            bookmark_row(ui, view, palette, bookmark, actions);
         }
         // Folders keep the order of their first bookmark.
         let mut folders: Vec<(&str, Vec<&Bookmark>)> = Vec::new();
@@ -469,7 +548,7 @@ fn bookmark_list(
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
                         for bookmark in inside {
-                            bookmark_row(ui, palette, bookmark, actions);
+                            bookmark_row(ui, view, palette, bookmark, actions);
                         }
                     });
                 });
@@ -478,14 +557,26 @@ fn bookmark_list(
     });
 }
 
-fn bookmark_row(ui: &mut Ui, palette: Palette, bookmark: &Bookmark, actions: &mut Vec<Action>) {
+fn bookmark_row(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    bookmark: &Bookmark,
+    actions: &mut Vec<Action>,
+) {
+    // Reading the icons of a thousand bookmarks can wait until they are scrolled to.
+    let place = Rect::from_min_size(ui.cursor().min, vec2(1.0, ROW_HEIGHT));
+    let icon = ui
+        .is_rect_visible(place)
+        .then(|| view.favicons.get(ui.ctx(), &bookmark.url))
+        .flatten();
     let result = ui
         .push_id(&bookmark.url, |ui| {
             row(
                 ui,
                 palette,
                 &bookmark.title,
-                Lead::Letter,
+                Lead::Site(icon),
                 Some("Remove bookmark"),
             )
         })
@@ -501,13 +592,15 @@ fn bookmark_row(ui: &mut Ui, palette: Palette, bookmark: &Bookmark, actions: &mu
 
 enum Lead {
     Icon(Icon),
-    /// The first letter of the label, in place of a site icon.
-    Letter,
+    /// The icon of a site, or the first letter of the label if it has none.
+    Site(Option<TextureId>),
+    Asleep(TextureId),
 }
 
 struct RowResult {
     clicked: bool,
     middle_clicked: bool,
+    secondary_clicked: bool,
     removed: bool,
     drag_started: bool,
     dragged: bool,
@@ -580,19 +673,16 @@ fn item(
     } else {
         palette.muted
     };
-    let lead_rect =
-        Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 18.0));
+    let lead_rect = Rect::from_center_size(lead_center(rect), vec2(18.0, 18.0));
     match lead {
         Lead::Icon(icon) => icon.paint(&painter, lead_rect, color),
-        Lead::Letter => {
-            painter.rect_filled(lead_rect, 5.0, palette.hover);
-            let letter = label.chars().find(|c| c.is_alphanumeric()).unwrap_or('•');
-            painter.text(
-                lead_rect.center(),
-                Align2::CENTER_CENTER,
-                letter.to_uppercase(),
-                FontId::proportional(11.0),
-                palette.text,
+        Lead::Site(icon) => site_icon(&painter, palette, lead_rect, label, icon),
+        Lead::Asleep(icon) => {
+            painter.image(
+                icon,
+                lead_rect.shrink(1.0),
+                WHOLE,
+                Color32::WHITE.gamma_multiply(0.4),
             );
         }
     }
@@ -600,6 +690,7 @@ fn item(
     let mut result = RowResult {
         clicked: response.clicked(),
         middle_clicked: response.middle_clicked(),
+        secondary_clicked: response.secondary_clicked(),
         removed: false,
         drag_started: response.drag_started_by(egui::PointerButton::Primary),
         dragged: response.dragged(),
@@ -621,16 +712,40 @@ fn item(
     if text_width < 20.0 {
         return result;
     }
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        label.to_owned(),
-        FontId::proportional(13.5),
-        color,
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let galley = line(ui, label, 13.5, color, text_width);
     let position = pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0);
     painter.galley(position, galley, color);
     result
+}
+
+/// The middle of the icon at the start of a tab or a row.
+fn lead_center(rect: Rect) -> egui::Pos2 {
+    pos2(rect.left() + 20.0, rect.center().y)
+}
+
+/// All of a texture.
+const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+fn site_icon(
+    painter: &egui::Painter,
+    palette: Palette,
+    rect: Rect,
+    label: &str,
+    icon: Option<TextureId>,
+) {
+    if let Some(icon) = icon {
+        painter.image(icon, rect.shrink(1.0), WHOLE, Color32::WHITE);
+        return;
+    }
+    painter.rect_filled(rect, 5.0, palette.hover);
+    let letter = label.chars().find(|c| c.is_alphanumeric()).unwrap_or('•');
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        letter.to_uppercase(),
+        FontId::proportional(11.0),
+        palette.text,
+    );
 }
 
 fn icon_button(ui: &mut Ui, palette: Palette, icon: Icon, label: &str, enabled: bool) -> Response {
@@ -725,30 +840,179 @@ fn toolbar(
                 actions.push(Action::ToggleBookmark);
             }
             ui.add_space(4.0);
-            address_bar(ui, tab, editing, actions);
+            address_bar(ui, view, tab, editing, actions);
         });
     });
 }
 
-fn address_bar(ui: &mut Ui, tab: &Tab, editing: &mut Editing, actions: &mut Vec<Action>) {
+fn address_bar(
+    ui: &mut Ui,
+    view: &View,
+    tab: &Tab,
+    editing: &mut Editing,
+    actions: &mut Vec<Action>,
+) {
     let id = Id::new("address");
     // Follow the page, unless the user is in the middle of typing in the same tab.
     if !editing.address_focused || editing.last_tab != Some(tab.id) {
         editing.address.clone_from(&tab.url);
         editing.last_tab = Some(tab.id);
+        editing.stop_suggesting();
+    } else if !editing.suggestions.is_empty() {
+        let (down, up) = ui.input_mut(|input| {
+            let none = egui::Modifiers::NONE;
+            (
+                input.consume_key(none, Key::ArrowDown),
+                input.consume_key(none, Key::ArrowUp),
+            )
+        });
+        if down != up {
+            editing.choose_next(down);
+            let end = editing.address.chars().count();
+            select(ui, id, end, end);
+        }
     }
     let response = field(ui, id, &mut editing.address, ui.available_width(), 14.0);
 
+    if response.changed() {
+        let longer = editing.address.chars().count() > editing.typed.chars().count();
+        editing.typed.clone_from(&editing.address);
+        editing.chosen = None;
+        editing.suggestions =
+            history::suggest(&editing.typed, view.tabs, view.bookmarks, view.history);
+        // Finishing the name after a character was deleted would bring it right back.
+        editing.completion = longer
+            .then(|| history::complete(&editing.typed, view.bookmarks, view.history))
+            .flatten();
+        if let Some(completion) = &editing.completion {
+            // The added part is selected, so that typing on replaces it.
+            editing.address.clone_from(&completion.text);
+            let typed = editing.typed.chars().count();
+            select(ui, id, typed, editing.address.chars().count());
+            ui.ctx().request_repaint();
+        }
+    }
+
     if std::mem::take(&mut editing.focus_address) {
         response.request_focus();
-        select_all(ui, id, &editing.address);
+        select(ui, id, 0, editing.address.chars().count());
     } else if response.gained_focus() {
-        select_all(ui, id, &editing.address);
+        select(ui, id, 0, editing.address.chars().count());
+        editing.typed.clear();
     }
     if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-        actions.push(Action::Go(editing.address.clone()));
+        if let Some(suggestion) = editing.chosen.and_then(|i| editing.suggestions.get(i)) {
+            open_suggestion(suggestion, tab, actions);
+        } else if let Some(completion) = &editing.completion
+            && completion.text == editing.address
+        {
+            actions.push(Action::Open(completion.url.clone()));
+        } else {
+            actions.push(Action::Go(editing.address.clone()));
+        }
+        editing.stop_suggesting();
     }
     editing.address_focused = response.has_focus();
+}
+
+fn open_suggestion(suggestion: &Suggestion, current: &Tab, actions: &mut Vec<Action>) {
+    match suggestion.tab {
+        Some(tab) => {
+            actions.push(Action::SelectTab(tab));
+            if current.is_blank() {
+                actions.push(Action::CloseTab(current.id));
+            }
+        }
+        None => actions.push(Action::Open(suggestion.url.clone())),
+    }
+}
+
+/// The list below the address bar. The page moves down for it, as nothing of ours can cover a page.
+fn suggestion_list(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    editing: &mut Editing,
+    actions: &mut Vec<Action>,
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut opened = false;
+    for (index, suggestion) in editing.suggestions.iter().enumerate() {
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
+        let response = ui.interact(rect, ui.id().with(index), Sense::click());
+        let label = if suggestion.title.is_empty() {
+            history::short(&suggestion.url)
+        } else {
+            &suggestion.title
+        };
+        let chosen = editing.chosen == Some(index);
+        response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, chosen, label));
+        let painter = ui.painter_at(rect);
+        if chosen || response.hovered() {
+            painter.rect_filled(rect, 6.0, palette.hover);
+        }
+        let lead =
+            Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 18.0));
+        site_icon(
+            &painter,
+            palette,
+            lead,
+            label,
+            view.favicons.get(ui.ctx(), &suggestion.url),
+        );
+
+        let mut right = rect.right() - 12.0;
+        let note = match suggestion {
+            Suggestion { tab: Some(_), .. } => "Switch to tab",
+            Suggestion { saved: true, .. } => "Bookmark",
+            _ => "",
+        };
+        if !note.is_empty() {
+            let font = FontId::proportional(12.0);
+            let place = pos2(right, rect.center().y);
+            let drawn = painter.text(place, Align2::RIGHT_CENTER, note, font, palette.accent);
+            right = drawn.left() - 12.0;
+        }
+        let left = rect.left() + 38.0;
+        let title = line(ui, label, 13.5, palette.text, (right - left) * 0.6);
+        let address_left = left + title.size().x + 10.0;
+        let place = |x: f32, height: f32| pos2(x, rect.center().y - height / 2.0);
+        painter.galley(place(left, title.size().y), title, palette.text);
+        if !suggestion.title.is_empty() && right - address_left > 40.0 {
+            let short = history::short(&suggestion.url);
+            let address = line(ui, short, 12.0, palette.muted, right - address_left);
+            painter.galley(
+                place(address_left, address.size().y),
+                address,
+                palette.muted,
+            );
+        }
+
+        // A press already takes the focus from the address bar, which closes this list. So it
+        // cannot wait for the button to come up again.
+        let pressed = ui.input(|input| {
+            let pointer = &input.pointer;
+            pointer.primary_pressed() && pointer.interact_pos().is_some_and(|at| rect.contains(at))
+        });
+        if pressed || response.clicked() {
+            open_suggestion(suggestion, view.tabs.active(), actions);
+            opened = true;
+        }
+    }
+    if opened {
+        editing.stop_suggesting();
+        editing.address_focused = false;
+        ui.ctx()
+            .memory_mut(|memory| memory.surrender_focus(Id::new("address")));
+    }
+}
+
+/// One line of text that ends in dots if it does not fit.
+fn line(ui: &Ui, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
+    let font = FontId::proportional(size);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
 fn field(ui: &mut Ui, id: Id, text: &mut String, width: f32, size: f32) -> Response {
@@ -764,13 +1028,11 @@ fn field(ui: &mut Ui, id: Id, text: &mut String, width: f32, size: f32) -> Respo
     )
 }
 
-fn select_all(ui: &Ui, id: Id, text: &str) {
+fn select(ui: &Ui, id: Id, from: usize, to: usize) {
     use egui::text::{CCursor, CCursorRange};
     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-    state.cursor.set_char_range(Some(CCursorRange::two(
-        CCursor::new(0),
-        CCursor::new(text.chars().count()),
-    )));
+    let range = CCursorRange::two(CCursor::new(from), CCursor::new(to));
+    state.cursor.set_char_range(Some(range));
     state.store(ui.ctx(), id);
 }
 
@@ -802,7 +1064,7 @@ fn new_tab(
                 |ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for bookmark in bookmarks {
-                        if bookmark_tile(ui, palette, bookmark, tile).clicked() {
+                        if bookmark_tile(ui, view, palette, bookmark, tile).clicked() {
                             actions.push(Action::Open(bookmark.url.clone()));
                         }
                     }
@@ -813,7 +1075,13 @@ fn new_tab(
     });
 }
 
-fn bookmark_tile(ui: &mut Ui, palette: Palette, bookmark: &Bookmark, size: egui::Vec2) -> Response {
+fn bookmark_tile(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    bookmark: &Bookmark,
+    size: egui::Vec2,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let title = &bookmark.title;
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, title));
@@ -824,21 +1092,21 @@ fn bookmark_tile(ui: &mut Ui, palette: Palette, bookmark: &Bookmark, size: egui:
     };
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 8.0, fill);
-    let letter = title.chars().find(|c| c.is_alphanumeric()).unwrap_or('•');
-    painter.text(
-        rect.center() - vec2(0.0, 11.0),
-        Align2::CENTER_CENTER,
-        letter.to_uppercase(),
-        FontId::proportional(22.0),
-        palette.text,
-    );
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        title.clone(),
-        FontId::proportional(12.0),
-        palette.muted,
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(size.x - 16.0);
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let middle = rect.center() - vec2(0.0, 11.0);
+    if let Some(icon) = view.favicons.get(ui.ctx(), &bookmark.url) {
+        let place = Rect::from_center_size(middle, vec2(26.0, 26.0));
+        site_icon(&painter, palette, place, title, Some(icon));
+    } else {
+        let letter = title.chars().find(|c| c.is_alphanumeric()).unwrap_or('•');
+        painter.text(
+            middle,
+            Align2::CENTER_CENTER,
+            letter.to_uppercase(),
+            FontId::proportional(22.0),
+            palette.text,
+        );
+    }
+    let galley = line(ui, title, 12.0, palette.muted, size.x - 16.0);
     painter.galley(
         pos2(
             rect.center().x - galley.size().x / 2.0,
@@ -918,6 +1186,23 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                             ui.checkbox(&mut changed.block_ads, "");
                         },
                     );
+                    let note = "For suggestions in the address bar. The list never leaves this PC.";
+                    setting(ui, palette, "Remember visited pages", note, |ui| {
+                        ui.checkbox(&mut changed.history, "");
+                        let some = view.history.iter().next().is_some();
+                        if ui.add_enabled(some, egui::Button::new("Forget all")).clicked() {
+                            actions.push(Action::ClearHistory);
+                        }
+                    });
+                    // Windows only knows the copies that were installed.
+                    if view.update.is_some() {
+                        let note = "Opens links from other apps here. You pick it in Windows Settings.";
+                        setting(ui, palette, "Default browser", note, |ui| {
+                            if ui.button("Choose").clicked() {
+                                actions.push(Action::ChooseDefaultBrowser);
+                            }
+                        });
+                    }
                     setting(ui, palette, "Reopen tabs", "Bring back your tabs when RustySearch starts.", |ui| {
                         ui.checkbox(&mut changed.restore_tabs, "");
                     });
@@ -1085,6 +1370,9 @@ mod tests {
         tabs: Tabs,
         editing: Editing,
         settings: Settings,
+        history: History,
+        favicons: Favicons,
+        actions: Vec<Action>,
         time: f64,
     }
 
@@ -1102,6 +1390,9 @@ mod tests {
                 }),
                 editing: Editing::default(),
                 settings: Settings::default(),
+                history: History::default(),
+                favicons: Favicons::new("nowhere".into()),
+                actions: Vec::new(),
                 time: 0.0,
             };
             strip.frame(Vec::new());
@@ -1122,6 +1413,8 @@ mod tests {
                 settings: &self.settings,
                 tabs: &self.tabs,
                 bookmarks: &[],
+                history: &self.history,
+                favicons: &self.favicons,
                 settings_open: false,
                 fullscreen: false,
                 maximized: false,
@@ -1140,7 +1433,7 @@ mod tests {
                     Action::SelectTab(id) => self.tabs.select(id),
                     Action::MoveTab(id, index) => self.tabs.move_to(id, index),
                     Action::CloseTab(id) => self.tabs.close(id),
-                    other => panic!("unexpected {other:?}"),
+                    other => self.actions.push(other),
                 }
             }
         }
@@ -1169,6 +1462,117 @@ mod tests {
             let urls: Vec<_> = self.tabs.iter().map(|tab| tab.url.as_str()).collect();
             urls.join(" ")
         }
+    }
+
+    /// The address bar of a new tab, in a browser that has visited two pages.
+    fn address_bar() -> Strip {
+        let mut strip = Strip::new(1);
+        strip.history.visit("https://www.youtube.com/watch?v=1");
+        strip.history.visit("https://yoga.example/");
+        strip.history.visit("https://yoga.example/");
+        strip.editing.focus_address();
+        strip.frame(Vec::new());
+        strip.frame(Vec::new());
+        strip
+    }
+
+    fn key(key: Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]
+    }
+
+    fn text(text: &str) -> Vec<egui::Event> {
+        vec![egui::Event::Text(text.into())]
+    }
+
+    #[test]
+    fn typing_finishes_the_name_of_a_site() {
+        let mut strip = address_bar();
+        strip.frame(text("y"));
+        assert_eq!(strip.editing.address, "yoga.example");
+        strip.frame(text("o"));
+        strip.frame(text("u"));
+        assert_eq!(strip.editing.address, "youtube.com");
+        strip.frame(key(Key::Enter));
+        let url = "https://www.youtube.com/".into();
+        assert_eq!(strip.actions, [Action::Open(url)]);
+        assert!(!strip.editing.suggesting());
+    }
+
+    #[test]
+    fn deleting_does_not_finish_the_name_again() {
+        let mut strip = address_bar();
+        strip.frame(text("you"));
+        strip.frame(key(Key::Backspace));
+        assert_eq!(strip.editing.address, "you");
+        strip.frame(key(Key::Enter));
+        assert_eq!(strip.actions, [Action::Go("you".into())]);
+    }
+
+    #[test]
+    fn arrows_pick_a_suggestion() {
+        let mut strip = address_bar();
+        strip.frame(text("watch"));
+        assert_eq!(strip.editing.suggestions.len(), 1);
+        strip.frame(key(Key::ArrowDown));
+        let url = "https://www.youtube.com/watch?v=1";
+        assert_eq!(strip.editing.address, url);
+        strip.frame(key(Key::ArrowDown));
+        assert_eq!(strip.editing.address, "watch");
+        strip.frame(key(Key::ArrowUp));
+        strip.frame(key(Key::Enter));
+        assert_eq!(strip.actions, [Action::Open(url.into())]);
+    }
+
+    #[test]
+    fn a_press_opens_a_suggestion() {
+        let mut strip = address_bar();
+        strip.frame(text("watch"));
+        let at = pos2(300.0, TAB_STRIP_HEIGHT + TOOLBAR_HEIGHT + 15.0);
+        strip.frame(vec![egui::Event::PointerMoved(at)]);
+        strip.frame(vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }]);
+        let url = "https://www.youtube.com/watch?v=1";
+        assert_eq!(strip.actions, [Action::Open(url.into())]);
+        strip.frame(Vec::new());
+        assert!(!strip.editing.suggesting());
+        assert_eq!(strip.editing.address, "1", "shows the page's address again");
+    }
+
+    #[test]
+    fn the_speaker_mutes_and_the_other_button_opens_a_menu() {
+        let mut strip = Strip::new(3);
+        let id = strip.tabs.iter().nth(1).unwrap().id;
+        strip.tabs.get_mut(id).unwrap().audio = true;
+        strip.point(248.0);
+        strip.button(248.0, true);
+        strip.button(248.0, false);
+        assert_eq!(strip.actions, [Action::ToggleMute(id)]);
+        assert_eq!(
+            strip.tabs.active().url,
+            "1",
+            "the tab stays in the background"
+        );
+
+        strip.actions.clear();
+        for pressed in [true, false] {
+            strip.frame(vec![egui::Event::PointerButton {
+                pos: pos2(300.0, 25.0),
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+        assert_eq!(strip.actions, [Action::TabMenu(id)]);
     }
 
     // Three tabs fill the room at their full width, so they start at 8, 228 and 448.

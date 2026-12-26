@@ -57,6 +57,25 @@ Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Name: "{autoprograms}\RustySearch"; Filename: "{app}\rustysearch.exe"
 Name: "{autodesktop}\RustySearch"; Filename: "{app}\rustysearch.exe"; Check: WantsDesktopIcon
 
+[Registry]
+; Lets Windows offer RustySearch as the default browser. Only the user can make it that.
+#define Capabilities "Software\Clients\StartMenuInternet\RustySearch\Capabilities"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "RustySearch"; ValueData: "{#Capabilities}"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\RustySearch"; ValueType: string; ValueData: "RustySearch"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\RustySearch\DefaultIcon"; ValueType: string; ValueData: "{app}\rustysearch.exe,0"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\RustySearch\shell\open\command"; ValueType: string; ValueData: """{app}\rustysearch.exe"""
+Root: HKCU; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "RustySearch"
+Root: HKCU; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\rustysearch.exe,0"
+Root: HKCU; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A light web browser"
+Root: HKCU; Subkey: "{#Capabilities}\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "RustySearchPage"
+Root: HKCU; Subkey: "{#Capabilities}\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "RustySearchPage"
+Root: HKCU; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "RustySearchPage"
+Root: HKCU; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "RustySearchPage"
+Root: HKCU; Subkey: "Software\Classes\RustySearchPage"; ValueType: string; ValueData: "Web page"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\RustySearchPage"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\RustySearchPage\DefaultIcon"; ValueType: string; ValueData: "{app}\rustysearch.exe,0"
+Root: HKCU; Subkey: "Software\Classes\RustySearchPage\shell\open\command"; ValueType: string; ValueData: """{app}\rustysearch.exe"" ""%1"""
+
 [Run]
 Filename: "{app}\rustysearch.exe"; Parameters: "{code:OpenArguments}"; Flags: nowait; Check: ShouldOpen
 

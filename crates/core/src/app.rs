@@ -13,7 +13,10 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::cookies::{self, Cookie};
 use crate::engine::{Engine, EngineKind, Event, PageRect, Painter, Parts, Shortcut, TabId, Waker};
+use crate::favicons::Favicons;
+use crate::history::History;
 use crate::launch::{self, Args};
+use crate::platform::MenuItem;
 use crate::store::{Bookmark, Settings, Store, Theme};
 use crate::tabs::Tabs;
 use crate::theme::{self, Palette};
@@ -68,7 +71,7 @@ pub fn run(kind: EngineKind, make: MakeParts) {
 
     let wait = if args.switched { HANDOVER_WAIT_MS } else { 0 };
     let Some(instance) = platform::claim_instance(wait) else {
-        platform::show_running_instance();
+        platform::show_running_instance(args.url.as_deref());
         return;
     };
     if !args.switched
@@ -211,10 +214,14 @@ struct Browser {
     store: Store,
     settings: Settings,
     bookmarks: Vec<Bookmark>,
+    history: History,
+    favicons: Favicons,
     tabs: Tabs,
     editing: Editing,
 
     settings_open: bool,
+    /// The tab whose menu was asked for.
+    tab_menu: Option<TabId>,
     page_fullscreen: bool,
     minimized: bool,
     notice: Option<String>,
@@ -270,6 +277,7 @@ impl Browser {
         );
 
         platform::remove_title_bar(&window);
+        platform::listen_for_links(app.waker.clone());
 
         let Parts {
             mut engine,
@@ -320,11 +328,14 @@ impl Browser {
             window,
             kind: app.kind,
             bookmarks: store.bookmarks(),
+            history: store.history(),
+            favicons: Favicons::new(store.path("icons")),
             store,
             settings,
             tabs,
             editing: Editing::default(),
             settings_open: false,
+            tab_menu: None,
             page_fullscreen: false,
             minimized: false,
             notice: None,
@@ -417,6 +428,15 @@ impl Browser {
         {
             self.engine.focus_ui();
         }
+        // winit reports no move when the pointer comes back to the spot it left, as it does when a menu
+        // closes. The interface has forgotten that spot, and would ignore a click there.
+        if let WindowEvent::CursorEntered { device_id } = event {
+            let back = WindowEvent::CursorMoved {
+                device_id,
+                position: self.cursor,
+            };
+            let _ = self.egui_state.on_window_event(&self.window, &back);
+        }
         if self
             .egui_state
             .on_window_event(&self.window, &event)
@@ -470,6 +490,8 @@ impl Browser {
             settings: &self.settings,
             tabs: &self.tabs,
             bookmarks: &self.bookmarks,
+            history: &self.history,
+            favicons: &self.favicons,
             settings_open: self.settings_open,
             fullscreen: self.page_fullscreen,
             maximized: self.window.is_maximized(),
@@ -497,9 +519,18 @@ impl Browser {
             .handle_platform_output(&self.window, output.platform_output);
         let scale = output.pixels_per_point;
         let primitives = context.tessellate(output.shapes, scale);
-        let page_rect = page_rect
+        let mut page_rect = page_rect
             .filter(|_| shows_page)
             .map(|rect| to_pixels(rect, scale));
+        // Suggestions push the page down. A WebView2 page can go past the end of the window, which
+        // spares it a new layout for every letter that is typed.
+        if self.editing.suggesting()
+            && self.kind == EngineKind::WebView2
+            && let Some(rect) = &mut page_rect
+            && rect.width == self.page_rect.width
+        {
+            rect.height = rect.height.max(self.page_rect.height);
+        }
         // Bookmarks next to the page go all the way down.
         let rows = match page_rect {
             Some(rect) if rect.x == 0 => rect.y as u32,
@@ -554,7 +585,18 @@ impl Browser {
                 self.settings_open = false;
                 self.tabs.select(id);
                 self.show_active_page();
+                // Keys like Space and Ctrl+F are meant for the page from now on.
+                if self.shown.is_some() {
+                    self.engine.focus_page();
+                }
             }
+            Action::ToggleMute(id) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.muted = !tab.muted;
+                    self.engine.set_muted(id, tab.muted);
+                }
+            }
+            Action::TabMenu(id) => self.tab_menu = Some(id),
             Action::MoveTab(id, index) => {
                 self.tabs.move_to(id, index);
                 self.window.request_redraw();
@@ -622,12 +664,105 @@ impl Browser {
                     updater.check();
                 }
             }
+            Action::ClearHistory => {
+                self.history = History::default();
+                self.store.save_history(&self.history);
+                self.tidy_favicons();
+            }
+            Action::ChooseDefaultBrowser => platform::open_default_apps(),
             Action::InstallUpdate => {
                 if let Some(Status::Ready(installer)) = &self.update {
                     self.install = Some(installer.clone());
                     self.leave(None);
                 }
             }
+        }
+        self.window.request_redraw();
+    }
+
+    /// Shows the menu of a tab, and does what is picked in it.
+    fn show_tab_menu(&mut self, id: TabId) {
+        const SEPARATOR: MenuItem = MenuItem::Separator;
+        let count = self.tabs.iter().count();
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        let (url, awake, muted) = (tab.url.clone(), tab.awake, tab.muted);
+        let entry = |label, enabled| MenuItem::Entry { label, enabled };
+        let items = [
+            entry("Reload", awake),
+            entry("Duplicate", !url.is_empty()),
+            entry(
+                if muted { "Unmute" } else { "Mute" },
+                awake && self.kind.can_mute(),
+            ),
+            SEPARATOR,
+            entry("Close", true),
+            entry("Close other tabs", count > 1),
+            entry("Close tabs to the right", index + 1 < count),
+            SEPARATOR,
+            entry("Reopen closed tab", self.tabs.has_closed()),
+        ];
+        let dark = self.settings.theme == Theme::Dark;
+        let chosen = platform::show_menu(&self.window, dark, &items);
+        self.window.request_redraw();
+        match chosen {
+            Some(0) => self.engine.reload(id),
+            Some(1) => {
+                self.tabs.open_from(id, url, true);
+                self.settings_open = false;
+                self.show_active_page();
+                self.save_soon();
+            }
+            Some(2) => self.act(Action::ToggleMute(id)),
+            Some(4) => self.close_tab(id),
+            Some(5) => self.close_tabs(id, |place| place != index),
+            Some(6) => self.close_tabs(id, |place| place > index),
+            Some(8) => self.run_shortcut(Shortcut::ReopenTab),
+            _ => {}
+        }
+    }
+
+    /// Closes the tabs at the chosen places. `keep` is not one of them, and comes to the front if
+    /// the active tab is, or every closed tab would wake up the next one.
+    fn close_tabs(&mut self, keep: TabId, chosen: impl Fn(usize) -> bool) {
+        let active = self.tabs.active().id;
+        let places = self.tabs.iter().enumerate();
+        let tabs: Vec<TabId> = places
+            .filter(|(place, _)| chosen(*place))
+            .map(|(_, tab)| tab.id)
+            .collect();
+        if tabs.contains(&active) {
+            self.act(Action::SelectTab(keep));
+        }
+        for tab in tabs {
+            self.close_tab(tab);
+        }
+    }
+
+    /// Deletes the icons of sites that are nowhere to be seen any more.
+    fn tidy_favicons(&self) {
+        let visited = self.history.iter().map(|page| page.url.as_str());
+        let saved = self.bookmarks.iter().map(|bookmark| bookmark.url.as_str());
+        let open = self.tabs.iter().map(|tab| tab.url.as_str());
+        self.favicons.keep_only(visited.chain(saved).chain(open));
+    }
+
+    /// Opens an address that another program handed over.
+    fn open_link(&mut self, link: &str) {
+        let Some(url) = omnibox::resolve(link, self.settings.search) else {
+            return;
+        };
+        if self.leaving.is_some() {
+            return;
+        }
+        if self.tabs.active().is_blank() {
+            self.go(url);
+        } else {
+            self.open_tab(url, true);
         }
         self.window.request_redraw();
     }
@@ -707,6 +842,8 @@ impl Browser {
                 self.engine.focus_ui();
                 self.editing.focus_address();
             }
+            Shortcut::Find => self.engine.find(),
+            Shortcut::Downloads => self.engine.show_downloads(),
             Shortcut::Reload if !self.tabs.active().is_blank() => self.act(Action::Reload),
             Shortcut::Reload => {}
             Shortcut::Back => self.act(Action::Back),
@@ -829,6 +966,9 @@ impl Browser {
             self.engine_event(event);
             self.window.request_redraw();
         }
+        for link in platform::take_links() {
+            self.open_link(&link);
+        }
         let update = self.updater.as_ref().map(Updater::status);
         if update != self.update {
             self.update = update;
@@ -844,6 +984,7 @@ impl Browser {
                     self.east_asian_font = true;
                 }
                 if let Some(tab) = self.tabs.get_mut(id) {
+                    self.history.set_title(&tab.url, &title);
                     tab.title = title;
                 }
                 self.save_soon();
@@ -852,9 +993,18 @@ impl Browser {
                 if let Some(tab) = self.tabs.get_mut(id)
                     && !url.is_empty()
                 {
+                    if self.settings.history {
+                        self.history.visit(&url);
+                    }
                     tab.url = url;
                 }
                 self.save_soon();
+            }
+            Event::Icon { url, png } => {
+                // An icon on disk also tells that the site was visited.
+                let keep = self.settings.history || self.bookmarks.iter().any(|b| b.url == url);
+                let context = self.egui_state.egui_ctx();
+                self.favicons.set(context, &url, &png, keep);
             }
             Event::Loading(id, loading) => {
                 if let Some(tab) = self.tabs.get_mut(id) {
@@ -878,11 +1028,19 @@ impl Browser {
                     self.set_page_fullscreen(fullscreen);
                 }
             }
-            Event::Popup { token } => {
-                let id = self.tabs.open("about:blank".into(), true);
-                self.tabs.active_mut().awake = true;
+            Event::Popup { token, background } => {
+                // Only the page in front can be clicked, so the new tab came from there.
+                let opener = self.tabs.active().id;
+                let id = self
+                    .tabs
+                    .open_from(opener, "about:blank".into(), !background);
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.awake = true;
+                }
                 self.engine.open_popup(id, token);
-                self.show_active_page();
+                if !background {
+                    self.show_active_page();
+                }
             }
             Event::CloseTab(id) => self.close_tab(id),
             Event::Crashed(id) => {
@@ -914,6 +1072,7 @@ impl Browser {
             tab.awake = false;
             tab.loading = false;
             tab.audio = false;
+            tab.muted = false;
             tab.back = false;
             tab.forward = false;
         }
@@ -946,6 +1105,7 @@ impl Browser {
         });
         self.set_page_fullscreen(false);
         self.save_now();
+        self.tidy_favicons();
         if switch_to.is_some() {
             // Shows the message right away, because collecting cookies can block for a moment.
             self.show_active_page();
@@ -979,6 +1139,7 @@ impl Browser {
     fn save_now(&mut self) {
         self.save_at = None;
         self.store.save_session(&self.tabs.session());
+        self.store.save_history(&self.history);
     }
 
     /// Runs whatever is due, and returns when to wake up next. `None` means only for events.
@@ -986,6 +1147,9 @@ impl Browser {
         if self.repaint_at.is_some_and(|time| time <= now) {
             self.repaint_at = None;
             self.window.request_redraw();
+        }
+        if let Some(id) = self.tab_menu.take() {
+            self.show_tab_menu(id);
         }
         if self.save_at.is_some_and(|time| time <= now) {
             self.save_now();

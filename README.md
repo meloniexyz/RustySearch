@@ -22,6 +22,11 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 
 - Tabs in the title bar that you can drag into any order, one address bar for addresses and searches, and
   a sidebar for bookmarks
+- Suggests open tabs, bookmarks and visited pages while you type an address, and finishes the names of
+  sites you visit. The list of pages stays on your PC, and Settings can turn it off or clear it
+- A right-click menu on tabs to duplicate, mute or close them, and a click on the speaker mutes a tab
+- Middle-click or Ctrl+click opens a link in the background, next to its page
+- Can be your default browser, so that links from other apps open in it
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Background tabs go to sleep after 15 minutes, which frees their memory
 - Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
@@ -35,6 +40,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
   videos. Plain video files are a different matter and do not need them.
 - Switching engine reloads every tab, so text typed into a form is lost.
 - Some sites tie a sign-in to the browser it was made in, and will ask you to sign in again.
+- Muting tabs, site icons and opening links in the background need WebView2.
 - A sleeping tab loses its back and forward history.
 - The ad blocker's filters are updated with RustySearch. YouTube changes often, so an ad
   can get through until then.
@@ -51,6 +57,8 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 | Ctrl+D | Bookmark the page |
 | Ctrl+B | Show or hide the bookmarks sidebar |
 | Ctrl+, | Settings |
+| Ctrl+F | Find text in the page (WebView2) |
+| Ctrl+J | Downloads (WebView2) |
 | F11 | Full screen |
 
 ## Building

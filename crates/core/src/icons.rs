@@ -15,6 +15,7 @@ pub enum Icon {
     Sidebar,
     Moon,
     Sound,
+    Muted,
     Folder,
     Minimize,
     Maximize,
@@ -116,7 +117,7 @@ impl Icon {
                     (2.0, 12.5),
                 ]);
             }
-            Self::Sound => {
+            Self::Sound | Self::Muted => {
                 line(&[
                     (3.0, 6.3),
                     (5.0, 6.3),
@@ -126,7 +127,12 @@ impl Icon {
                     (3.0, 9.7),
                     (3.0, 6.3),
                 ]);
-                painter.add(Shape::line(arc(at(8.0, 8.0), 4.5, -45.0, 45.0), stroke));
+                if self == Self::Muted {
+                    line(&[(10.5, 6.0), (14.5, 10.0)]);
+                    line(&[(14.5, 6.0), (10.5, 10.0)]);
+                } else {
+                    painter.add(Shape::line(arc(at(8.0, 8.0), 4.5, -45.0, 45.0), stroke));
+                }
             }
         }
     }

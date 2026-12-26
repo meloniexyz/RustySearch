@@ -13,9 +13,12 @@ pub struct Tab {
     pub back: bool,
     pub forward: bool,
     pub audio: bool,
+    pub muted: bool,
     /// Whether the engine holds a live page for this tab.
     pub awake: bool,
     pub crashed: bool,
+    /// The tab whose page opened this one.
+    opener: Option<TabId>,
     hidden_since: Instant,
 }
 
@@ -54,11 +57,11 @@ impl Tabs {
             closed: Vec::new(),
         };
         for saved in session.tabs {
-            let id = tabs.push(saved.url, false);
+            let id = tabs.insert(usize::MAX, saved.url, None);
             tabs.get_mut(id).expect("just added").title = saved.title;
         }
         if tabs.list.is_empty() {
-            tabs.push(String::new(), false);
+            tabs.insert(usize::MAX, String::new(), None);
         }
         tabs.active = session.active.min(tabs.list.len() - 1);
         tabs
@@ -97,27 +100,53 @@ impl Tabs {
 
     /// Adds a tab at the end, and returns its id.
     pub fn open(&mut self, url: String, foreground: bool) -> TabId {
-        self.push(url, foreground)
-    }
-
-    fn push(&mut self, url: String, foreground: bool) -> TabId {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.list.push(Tab {
-            id,
-            url,
-            title: String::new(),
-            loading: false,
-            back: false,
-            forward: false,
-            audio: false,
-            awake: false,
-            crashed: false,
-            hidden_since: Instant::now(),
-        });
+        let id = self.insert(usize::MAX, url, None);
         if foreground {
             self.select(id);
         }
+        id
+    }
+
+    /// Adds a tab that came from `opener`, next to it and to the others it opened.
+    pub fn open_from(&mut self, opener: TabId, url: String, foreground: bool) -> TabId {
+        let index = match self.list.iter().position(|tab| tab.id == opener) {
+            Some(index) => {
+                let others = self.list[index + 1..].iter();
+                index + 1 + others.take_while(|tab| tab.opener == Some(opener)).count()
+            }
+            None => usize::MAX,
+        };
+        let id = self.insert(index, url, Some(opener));
+        if foreground {
+            self.select(id);
+        }
+        id
+    }
+
+    fn insert(&mut self, index: usize, url: String, opener: Option<TabId>) -> TabId {
+        let id = self.next_id;
+        self.next_id += 1;
+        let index = index.min(self.list.len());
+        if index <= self.active && !self.list.is_empty() {
+            self.active += 1;
+        }
+        self.list.insert(
+            index,
+            Tab {
+                id,
+                url,
+                title: String::new(),
+                loading: false,
+                back: false,
+                forward: false,
+                audio: false,
+                muted: false,
+                opener,
+                awake: false,
+                crashed: false,
+                hidden_since: Instant::now(),
+            },
+        );
         id
     }
 
@@ -166,6 +195,7 @@ impl Tabs {
             return;
         };
         let tab = self.list.remove(index);
+        let opener = tab.opener;
         if !tab.is_blank() {
             self.closed.push(SavedTab {
                 title: tab.title,
@@ -177,10 +207,24 @@ impl Tabs {
         }
         if self.list.is_empty() {
             self.active = 0;
-            self.push(String::new(), false);
+            self.insert(usize::MAX, String::new(), None);
+        } else if index == self.active
+            && opener.is_some()
+            && self
+                .list
+                .get(index)
+                .is_none_or(|next| next.opener != opener)
+            && let Some(back) = self.list.iter().position(|tab| Some(tab.id) == opener)
+        {
+            // The last of the tabs that a page opened goes back to that page.
+            self.active = back;
         } else if index < self.active || self.active == self.list.len() {
             self.active -= 1;
         }
+    }
+
+    pub fn has_closed(&self) -> bool {
+        !self.closed.is_empty()
     }
 
     pub fn take_closed(&mut self) -> Option<SavedTab> {
@@ -275,6 +319,31 @@ mod tests {
         assert_eq!(urls(&tabs), ["c", "a", "b"]);
         assert_eq!(tabs.active().url, "b");
         assert_eq!(tabs.session().active, 2);
+    }
+
+    #[test]
+    fn opened_tabs_stay_next_to_their_page() {
+        let mut tabs = three();
+        let b = tabs.active().id;
+        tabs.open_from(b, "b1".into(), false);
+        tabs.open_from(b, "b2".into(), false);
+        assert_eq!(urls(&tabs), ["a", "b", "b1", "b2", "c"]);
+        assert_eq!(tabs.active().url, "b");
+
+        // Closing them goes through all of them, and then back to where they came from.
+        tabs.select_index(2);
+        tabs.close(tabs.active().id);
+        assert_eq!(tabs.active().url, "b2");
+        tabs.close(tabs.active().id);
+        assert_eq!(tabs.active().url, "b");
+
+        let first = tabs.iter().next().unwrap().id;
+        tabs.open_from(first, "a1".into(), false);
+        assert_eq!(
+            tabs.active().url,
+            "b",
+            "a tab before the active one keeps it"
+        );
     }
 
     #[test]
