@@ -428,6 +428,15 @@ impl Browser {
         {
             self.engine.focus_ui();
         }
+        // winit reports no move when the pointer comes back to the spot it left, as it does when a menu
+        // closes. The interface has forgotten that spot, and would ignore a click there.
+        if let WindowEvent::CursorEntered { device_id } = event {
+            let back = WindowEvent::CursorMoved {
+                device_id,
+                position: self.cursor,
+            };
+            let _ = self.egui_state.on_window_event(&self.window, &back);
+        }
         if self
             .egui_state
             .on_window_event(&self.window, &event)
