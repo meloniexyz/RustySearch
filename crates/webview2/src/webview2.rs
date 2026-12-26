@@ -254,9 +254,19 @@ impl Engine for WebView2 {
             let Some(environment) = environment else {
                 return Ok(());
             };
-            let options = environment
-                .cast::<ICoreWebView2Environment15>()?
-                .CreateFindOptions()?;
+            let version = text(|value| environment.BrowserVersionString(value))?;
+            log::info!("WebView2 {version}");
+            let step = |what: &str, code: String| log::info!("find: {what} {code}");
+            let newer = environment.cast::<ICoreWebView2Environment15>();
+            step("environment", format!("{:?}", newer.as_ref().err()));
+            let page28 = page.webview.cast::<ICoreWebView2_28>();
+            step("page", format!("{:?}", page28.as_ref().err()));
+            if let Ok(page28) = &page28 {
+                step("find", format!("{:?}", page28.Find().err()));
+            }
+            let options = newer?.CreateFindOptions();
+            step("options", format!("{:?}", options.as_ref().err()));
+            let options = options?;
             page.webview.cast::<ICoreWebView2_28>()?.Find()?.Start(
                 &options,
                 &FindStartCompletedHandler::create(Box::new(|result| result)),
