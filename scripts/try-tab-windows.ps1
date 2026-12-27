@@ -89,8 +89,9 @@ function Drag($FromX, $FromY, $ToX, $ToY, $Picture) {
     [Win]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
     Start-Sleep 1
 }
+# The pointer moves up to 11 pixels at a time, and can do so just before Windows starts to move the window.
 function Assert-Near($What, $Actual, $Expected) {
-    if ([Math]::Abs($Actual - $Expected) -gt 4) { Save-Screen 'wrong-place'; throw "$What is $Actual, not $Expected" }
+    if ([Math]::Abs($Actual - $Expected) -gt 12) { Save-Screen 'wrong-place'; throw "$What is $Actual, not $Expected" }
     "$What is $Actual"
 }
 

@@ -628,18 +628,18 @@ impl Browser {
         if let Some(place) = place {
             platform::place_window(&new.window, place);
         }
-        if let Some(grip) = grip
-            && let Some(pointer) = platform::pointer()
-        {
-            new.move_under(
-                pointer,
-                ui::held_at(self.shared.settings.vertical_tabs, grip),
-            );
+        let point = grip.map(|grip| ui::held_at(self.shared.settings.vertical_tabs, grip));
+        if let Some(point) = point {
+            new.move_under_pointer(point);
         }
         new.open(&mut self.shared, None);
         self.front = new.id();
         // Someone quick has let go by now.
-        if grip.is_some() && platform::mouse_held() {
+        if let Some(point) = point
+            && platform::mouse_held()
+        {
+            // The mouse went on while the window was drawn.
+            new.move_under_pointer(point);
             new.carry();
         }
         self.windows.push(new);
@@ -887,9 +887,12 @@ impl BrowserWindow {
     }
 
     /// Moves the window so that a point in it, in egui's points, is under the mouse pointer.
-    fn move_under(&self, pointer: PhysicalPosition<i32>, point: egui::Pos2) {
-        let (Ok(outer), Ok(inner)) = (self.window.outer_position(), self.window.inner_position())
-        else {
+    fn move_under_pointer(&self, point: egui::Pos2) {
+        let (Some(pointer), Ok(outer), Ok(inner)) = (
+            platform::pointer(),
+            self.window.outer_position(),
+            self.window.inner_position(),
+        ) else {
             return;
         };
         let scale = self.window.scale_factor();
