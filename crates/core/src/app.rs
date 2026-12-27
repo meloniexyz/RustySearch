@@ -18,6 +18,7 @@ use crate::favicons::Favicons;
 use crate::history::History;
 use crate::launch::{self, Args};
 use crate::platform::MenuItem;
+use crate::reading::{self, Command, Shown};
 use crate::store::{Bookmark, Settings, Store, Theme};
 use crate::tabs::Tabs;
 use crate::theme::{self, Palette};
@@ -439,6 +440,9 @@ impl Browser {
                     self.engine.exit_fullscreen();
                     return;
                 }
+                if key.logical_key == Key::Named(NamedKey::Escape) && !self.typing() {
+                    self.run_shortcut(Shortcut::CloseReading);
+                }
                 // egui takes the focus from a text field in the next frame.
                 self.focus_return |= key.logical_key == Key::Named(NamedKey::Escape);
             }
@@ -495,6 +499,7 @@ impl Browser {
             Key::Character(text) => text.to_uppercase(),
             Key::Named(NamedKey::Tab) => "Tab".into(),
             Key::Named(NamedKey::F5) => "F5".into(),
+            Key::Named(NamedKey::F9) => "F9".into(),
             Key::Named(NamedKey::F11) => "F11".into(),
             Key::Named(NamedKey::ArrowLeft) => "Left".into(),
             Key::Named(NamedKey::ArrowRight) => "Right".into(),
@@ -634,14 +639,24 @@ impl Browser {
 
     /// Gives the keyboard to the page, so that keys like Space work, unless someone is typing here.
     fn return_focus(&mut self) {
-        let typing = self.editing.wants_focus()
+        if self.shown.is_some() && !self.typing() {
+            self.engine.focus_page();
+        }
+    }
+
+    /// Whether the interface needs the keyboard.
+    fn typing(&self) -> bool {
+        self.editing.wants_focus()
             || self
                 .egui_state
                 .egui_ctx()
-                .memory(|memory| memory.focused().is_some());
-        if self.shown.is_some() && !typing {
-            self.engine.focus_page();
-        }
+                .memory(|memory| memory.focused().is_some())
+    }
+
+    fn read(&mut self, id: TabId, command: Command) {
+        let theme = self.settings.theme;
+        let script = reading::script(command, theme, &Palette::of(theme, self.settings.accent));
+        self.engine.run_reading(id, &script);
     }
 
     fn act(&mut self, action: Action) {
@@ -677,6 +692,8 @@ impl Browser {
             }
             Action::Open(url) => self.go(url),
             Action::OpenInNewTab(url) => self.open_tab(url, false),
+            // The article comes after the page it was made from.
+            Action::Back if self.tabs.active().reading => self.read(active, Command::Close),
             Action::Back => self.engine.back(active),
             Action::Forward => self.engine.forward(active),
             Action::Reload => {
@@ -688,6 +705,11 @@ impl Browser {
             }
             Action::Stop => self.engine.stop(active),
             Action::ResetZoom => self.set_zoom(active, zoom::USUAL),
+            Action::ToggleReading => {
+                if self.shown == Some(active) {
+                    self.read(active, Command::Toggle);
+                }
+            }
             Action::ToggleBookmark => self.toggle_bookmark(),
             Action::RemoveBookmark(url) => {
                 self.bookmarks.retain(|bookmark| bookmark.url != url);
@@ -940,6 +962,12 @@ impl Browser {
                 let percent = self.zoom.get(&self.tabs.active().url);
                 self.set_zoom(active, zoom::step(percent, shortcut == Shortcut::ZoomIn));
             }
+            Shortcut::ToggleReading => self.act(Action::ToggleReading),
+            Shortcut::CloseReading => {
+                if self.tabs.active().reading && !self.page_fullscreen {
+                    self.read(active, Command::Close);
+                }
+            }
             Shortcut::ResetZoom => self.set_zoom(active, zoom::USUAL),
             Shortcut::Settings => self.act(Action::ShowSettings(!self.settings_open)),
         }
@@ -1059,6 +1087,8 @@ impl Browser {
             self.window.set_theme(Some(window_theme(settings.theme)));
             self.engine.set_dark(settings.theme == Theme::Dark);
         }
+        let recolor =
+            (settings.theme, settings.accent) != (self.settings.theme, self.settings.accent);
         if settings.block_ads != self.settings.block_ads {
             self.engine.set_block_ads(settings.block_ads);
         }
@@ -1072,6 +1102,13 @@ impl Browser {
         }
         self.settings = settings;
         self.store.save_settings(&self.settings);
+        if recolor {
+            let articles = self.tabs.iter().filter(|tab| tab.reading);
+            let articles: Vec<TabId> = articles.map(|tab| tab.id).collect();
+            for id in articles {
+                self.read(id, Command::Recolor);
+            }
+        }
     }
 
     fn poll_engine(&mut self) {
@@ -1145,6 +1182,14 @@ impl Browser {
                 }
             }
             Event::Zoom(id, percent) => self.set_zoom(id, percent),
+            Event::Reading(id, shown) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.reading = shown == Shown::Article;
+                }
+                if shown == Shown::NoArticle && self.shown == Some(id) {
+                    self.notice = Some("There is no article to read on this page.".into());
+                }
+            }
             Event::Popup { token, background } => {
                 // Only the page in front can be clicked, so the new tab came from there.
                 let opener = self.tabs.active().id;
@@ -1189,6 +1234,7 @@ impl Browser {
             tab.awake = false;
             tab.loading = false;
             tab.audio = false;
+            tab.reading = false;
             tab.back = false;
             tab.forward = false;
         }

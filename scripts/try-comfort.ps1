@@ -1,5 +1,6 @@
 # Checks what makes browsing comfortable: site icons, links that open in the background, links from
-# other programs, the menu of a tab, finding text, suggestions in the address bar, and pinned tabs.
+# other programs, the menu of a tab, finding text, suggestions in the address bar, pinned tabs, and
+# reading mode.
 param(
     [Parameter(Mandatory)][string]$Program,
     [Parameter(Mandatory)][string]$Output
@@ -215,6 +216,26 @@ try {
     if ("size $kept" -ne $zoomed) { throw "kept $kept, not $zoomed" }
     Send '^0'
     Assert-Size 'the page after Ctrl+0' 'size 100'
+
+    # Reading mode, which Escape and going back leave again.
+    Send '^l'
+    Send 'localhost:9334/article.html{ENTER}'
+    Wait-Until 'the article opens' { (Get-Title) -eq 'Article - RustySearch' }
+    Start-Sleep 1
+    Send '{F9}'
+    Wait-Until 'F9 shows the article alone' { (Get-Title) -eq 'reading - RustySearch' }
+    Save-Screen 'reading'
+    Send '{ESC}'
+    Wait-Until 'Escape shows the whole page' { (Get-Title) -eq 'page - RustySearch' }
+    Send '{F9}'
+    Wait-Until 'F9 shows the article again' { (Get-Title) -eq 'reading - RustySearch' }
+    Send '%{LEFT}'
+    Wait-Until 'going back shows the whole page' { (Get-Title) -eq 'page - RustySearch' }
+    Send '%{LEFT}'
+    Wait-Until 'going back again leaves the page' { (Get-Title) -match '^(asleep|size 100) - ' }
+    Send '{F9}'
+    Start-Sleep 1
+    Save-Screen 'no-article'
     $null = $browser.CloseMainWindow()
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close the second time' }
     $failures = Select-String -Path "$Output\log.txt", "$Output\log2.txt" -Pattern 'could not', 'too old'

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<title>Article</title>
+<body>
+<nav><a href="comfort.html">Start</a> <a href="article.html">Again</a></nav>
+<article>
+<h1>Why a small browser?</h1>
+<p>A browser is open all day, so what it costs adds up, even while nobody looks at it. On a computer with little memory, every page that stays awake takes room from the program that is used right now.</p>
+<p>That is why tabs in the background go to sleep, and why the window is only drawn when something in it has changed. Neither of these can be seen, and that is exactly how it should be.</p>
+<p>An article needs even less. Without its menus, its videos and its boxes that follow along, there is only text and some pictures left, which any computer can show without an effort.</p>
+<p>This page is here to be read that way. It says in its title whether it is hidden behind its own article, so that a test can follow.</p>
+</article>
+<footer>The end of the page</footer>
+<script>
+  new MutationObserver(() => {
+    document.title = document.body.style.display === "none" ? "reading" : "page";
+    // For tests that can only see what the page asks its server for.
+    fetch(`/now-${document.title}`).catch(() => {});
+  }).observe(document.body, { attributeFilter: ["style"] });
+</script>
