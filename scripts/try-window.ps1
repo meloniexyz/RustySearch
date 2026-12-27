@@ -74,12 +74,23 @@ try {
     Assert 'The strip next to the tabs' ([Win]::Hit($window, $right - 200, $corner.Y + 20)) 2
     Assert 'A tab' ([Win]::Hit($window, $corner.X + 60, $corner.Y + 20)) 1
     Assert 'The top edge' ([Win]::Hit($window, $right - 200, $corner.Y + 1)) 12
+    Assert 'The top edge of a tab' ([Win]::Hit($window, $corner.X + 60, $corner.Y + 1)) 12
+
+    # At the top of the screen, a tab goes all the way up.
+    $null = [Win]::MoveWindow($window, 60, 0, 900, 600, $true)
+    Start-Sleep 1
+    Assert 'A tab at the top of the screen' ([Win]::Hit($window, $corner.X + 60, 0)) 1
+    Assert 'The strip at the top of the screen' ([Win]::Hit($window, $right - 200, 0)) 12
+    $null = [Win]::MoveWindow($window, 60, 60, 900, 600, $true)
+    Start-Sleep 1
 
     # Maximise with the button, and go back with a double-click on the strip.
     Click ($right - 69) ($corner.Y + 20)
     Assert 'Maximised' ([Win]::IsZoomed($window)) $true
     $corner = New-Object Win+Point; $null = [Win]::ClientToScreen($window, [ref]$corner)
     Assert 'Top of the maximised window' $corner.Y 0
+    Assert 'A tab at the top of the maximised window' ([Win]::Hit($window, 60, 0)) 1
+    Assert 'The strip at the top of the maximised window' ([Win]::Hit($window, 700, 0)) 2
     Save-Screen 'maximised'
     $null = [Win]::SendMessage($window, 0xA3, [IntPtr]2, [IntPtr]((20 -shl 16) -bor 700))
     Start-Sleep 1
@@ -116,9 +127,17 @@ try {
     Assert 'The first tab' $session.tabs[0].url 'https://example.org/'
     Assert 'The active tab' $session.active 0
 
-    Click ($right - 23) ($outer.Top + 20)
+    # Click the other tab and the close button at the very top of the screen.
+    Click ($right - 69) ($outer.Top + 20)
+    Assert 'Maximised' ([Win]::IsZoomed($window)) $true
+    Click 300 0
+    Save-Screen 'top-edge'
+    Click ([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 1) 0
     if (-not $browser.WaitForExit(10000)) { throw 'the close button did not close RustySearch' }
     Assert 'Exit code' $browser.ExitCode 0
+    # Which tab is active is only saved with the next change to the tabs, or on closing.
+    $session = Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json
+    Assert 'The active tab' $session.active 1
 }
 finally {
     if (-not $browser.HasExited) { $browser.Kill() }

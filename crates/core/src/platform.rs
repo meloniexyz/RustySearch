@@ -35,10 +35,11 @@ mod imp {
     use crate::engine::Waker;
 
     use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, WAIT_ABANDONED,
+        CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, RECT, WAIT_ABANDONED,
         WAIT_OBJECT_0, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         RDW_NOINTERNALPAINT, RDW_VALIDATE, RedrawWindow, ScreenToClient,
     };
     use windows::Win32::Networking::WinHttp::{
@@ -69,13 +70,13 @@ mod imp {
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GWL_STYLE, GetCursorPos,
-        GetWindowLongPtrW, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed, MB_ICONERROR, MB_OK,
-        MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW, NCCALCSIZE_PARAMS,
-        PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SMTO_ABORTIFHUNG, SW_RESTORE,
-        SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, TrackPopupMenu, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST,
-        WS_THICKFRAME, WindowFromPoint,
+        GetWindowLongPtrW, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed,
+        MB_ICONERROR, MB_OK, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW,
+        NCCALCSIZE_PARAMS, PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SMTO_ABORTIFHUNG,
+        SW_RESTORE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE,
+        WM_NCHITTEST, WS_THICKFRAME, WindowFromPoint,
     };
     use windows::core::{HSTRING, PCSTR, PCWSTR, w};
 
@@ -455,22 +456,39 @@ mod imp {
 
     /// What lies under a point in the window's content.
     fn hit(window: HWND, point: POINT) -> u32 {
-        let maximized = unsafe { IsZoomed(window).as_bool() };
-        // Windows resizes at the other edges by itself, a little outside the window.
-        if !maximized && point.y < border(window) / 2 {
-            return HTTOP;
-        }
-        TITLE_BAR.with_borrow(|title_bar| {
+        let (on_control, on_strip) = TITLE_BAR.with_borrow(|title_bar| {
             let on_control = title_bar.controls.iter().any(|rect| {
                 (rect.x..rect.x + rect.width).contains(&point.x)
                     && (rect.y..rect.y + rect.height).contains(&point.y)
             });
-            if point.y < title_bar.height && !on_control {
-                HTCAPTION
-            } else {
-                HTCLIENT
-            }
-        })
+            (on_control, point.y < title_bar.height)
+        });
+        let maximized = unsafe { IsZoomed(window).as_bool() };
+        // Windows resizes at the other edges by itself, a little outside the window.
+        let on_edge = !maximized && point.y < border(window) / 2;
+        // At the top of the screen, as in a window that fills half of it, the pointer stops at the
+        // edge. There the tabs are worth more than resizing, which still works next to them.
+        if on_edge && !(on_control && at_screen_top(window)) {
+            HTTOP
+        } else if on_strip && !on_control {
+            HTCAPTION
+        } else {
+            HTCLIENT
+        }
+    }
+
+    fn at_screen_top(window: HWND) -> bool {
+        let mut area = RECT::default();
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let nearest = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+            GetWindowRect(window, &mut area).is_ok()
+                && GetMonitorInfoW(nearest, &mut monitor).as_bool()
+                && area.top == monitor.rcMonitor.top
+        }
     }
 
     /// How thick the invisible resize border is.
