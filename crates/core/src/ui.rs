@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use egui::{
     Align, Align2, CentralPanel, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin,
-    Panel, Rect, Response, RichText, ScrollArea, Sense, Stroke, TextEdit, TextureId, Ui,
-    WidgetInfo, WidgetType, pos2, vec2,
+    Panel, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextureId,
+    Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 
+use crate::app_icon::AppIcon;
 use crate::engine::{EngineKind, TabId};
 use crate::favicons::Favicons;
 use crate::history::{self, Completion, History, Suggestion};
@@ -1229,6 +1230,7 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                     setting(ui, palette, "Colour", "Used for highlights and buttons.", |ui| {
                         welcome::accents(ui, &mut changed.accent, changed.theme, palette);
                     });
+                    app_icons(ui, palette, &mut changed.app_icon);
                 });
 
                 card(ui, palette, "Browsing", |ui| {
@@ -1320,6 +1322,50 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
     });
     if changed != *view.settings {
         actions.push(Action::Change(changed));
+    }
+}
+
+/// The icons to choose from. There are too many to fit next to their title.
+fn app_icons(ui: &mut Ui, palette: Palette, chosen: &mut AppIcon) {
+    const SIZE: f32 = 44.0;
+    let note = "Shown in the taskbar, on the desktop and in the Start menu.";
+    setting(ui, palette, "App icon", note, |ui| {
+        ui.label(RichText::new(chosen.name()).color(palette.muted));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for icon in AppIcon::ALL {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(SIZE + 14.0, SIZE + 14.0), Sense::click());
+            let selected = *chosen == icon;
+            response.widget_info(|| {
+                WidgetInfo::selected(WidgetType::Button, true, selected, icon.name())
+            });
+            if response.hovered() || response.has_focus() {
+                ui.painter().rect_filled(rect, 10.0, palette.hover);
+            }
+            if selected {
+                let ring = Stroke::new(2.0_f32, palette.accent);
+                ui.painter()
+                    .rect_stroke(rect, 10.0, ring, StrokeKind::Inside);
+            }
+            app_icon(
+                ui,
+                icon,
+                Rect::from_center_size(rect.center(), vec2(SIZE, SIZE)),
+            );
+            if response.on_hover_text(icon.name()).clicked() {
+                *chosen = icon;
+            }
+        }
+    });
+    ui.add_space(4.0);
+}
+
+pub fn app_icon(ui: &Ui, icon: AppIcon, rect: Rect) {
+    if let Some(texture) = icon.texture(ui.ctx(), rect.width()) {
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter().image(texture, rect, whole, Color32::WHITE);
     }
 }
 

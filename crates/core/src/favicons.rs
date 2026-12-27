@@ -173,7 +173,7 @@ fn file_name(url: &str) -> Option<String> {
 }
 
 fn texture(context: &Context, name: &str, bytes: &[u8]) -> Option<TextureHandle> {
-    match decode(bytes) {
+    match decode(bytes, SIZE) {
         Ok(image) => Some(context.load_texture(name, image, TextureOptions::LINEAR)),
         Err(error) => {
             log::warn!("could not read the site icon {name}: {error}");
@@ -182,10 +182,11 @@ fn texture(context: &Context, name: &str, bytes: &[u8]) -> Option<TextureHandle>
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<ColorImage, String> {
+/// Reads a PNG or ICO file, and makes it no larger than `size` pixels.
+pub fn decode(bytes: &[u8], size: usize) -> Result<ColorImage, String> {
     // The start of every ICO file.
     if bytes.starts_with(&[0, 0, 1, 0]) {
-        return decode_ico(bytes).map_err(|error| error.to_string());
+        return decode_ico(bytes, size).map_err(|error| error.to_string());
     }
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -208,11 +209,11 @@ fn decode(bytes: &[u8]) -> Result<ColorImage, String> {
             _ => Color32::TRANSPARENT,
         })
         .collect();
-    Ok(shrink(&pixels, width as usize, height as usize))
+    Ok(shrink(&pixels, width as usize, height as usize, size))
 }
 
 /// Takes the smallest picture in the file that is large enough, or else the largest.
-fn decode_ico(bytes: &[u8]) -> io::Result<ColorImage> {
+fn decode_ico(bytes: &[u8], size: usize) -> io::Result<ColorImage> {
     // Real files have all sorts of things in the reserved byte of an entry. Only this reader minds.
     let mut bytes = bytes.to_vec();
     let count = bytes
@@ -231,7 +232,7 @@ fn decode_ico(bytes: &[u8]) -> io::Result<ColorImage> {
             let width = entry.width() as usize;
             // Of the same size, the one with the most colours.
             let colors = std::cmp::Reverse(entry.bits_per_pixel());
-            (width < SIZE, width.abs_diff(SIZE), colors)
+            (width < size, width.abs_diff(size), colors)
         })
         .ok_or_else(|| io::Error::other("the file is empty"))?;
     let image = entry.decode()?;
@@ -246,12 +247,13 @@ fn decode_ico(bytes: &[u8]) -> io::Result<ColorImage> {
         &pixels,
         image.width() as usize,
         image.height() as usize,
+        size,
     ))
 }
 
 /// Averages the pixels of a picture that is larger than it will ever be shown.
-fn shrink(pixels: &[Color32], width: usize, height: usize) -> ColorImage {
-    let (columns, rows) = (width.min(SIZE), height.min(SIZE));
+fn shrink(pixels: &[Color32], width: usize, height: usize, size: usize) -> ColorImage {
+    let (columns, rows) = (width.min(size), height.min(size));
     let mut small = Vec::with_capacity(columns * rows);
     for row in 0..rows {
         for column in 0..columns {
@@ -291,12 +293,12 @@ mod tests {
 
     #[test]
     fn reads_and_shrinks() {
-        let image = decode(&picture(48, [255, 0, 0, 255])).unwrap();
+        let image = decode(&picture(48, [255, 0, 0, 255]), SIZE).unwrap();
         assert_eq!(image.size, [SIZE, SIZE]);
         assert!(image.pixels.iter().all(|pixel| *pixel == Color32::RED));
-        assert_eq!(decode(&picture(16, [0; 4])).unwrap().size, [16, 16]);
-        assert!(decode(b"not a picture").is_err());
-        assert!(decode(&picture(1025, [0; 4])).is_err());
+        assert_eq!(decode(&picture(16, [0; 4]), SIZE).unwrap().size, [16, 16]);
+        assert!(decode(b"not a picture", SIZE).is_err());
+        assert!(decode(&picture(1025, [0; 4]), SIZE).is_err());
     }
 
     #[test]
@@ -310,10 +312,10 @@ mod tests {
         let mut bytes = Vec::new();
         file.write(&mut bytes).unwrap();
         bytes[6 + 16 + 3] = 30;
-        let image = decode(&bytes).unwrap();
+        let image = decode(&bytes, SIZE).unwrap();
         assert_eq!(image.size, [SIZE, SIZE]);
         assert!(image.pixels.iter().all(|pixel| *pixel == Color32::GREEN));
-        assert!(decode(&bytes[..100]).is_err());
+        assert!(decode(&bytes[..100], SIZE).is_err());
     }
 
     #[test]

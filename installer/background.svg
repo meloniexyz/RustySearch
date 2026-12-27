@@ -13,9 +13,20 @@
     <circle cx="298" cy="104" r="124" stroke-opacity=".12"/>
     <circle cx="298" cy="104" r="180" stroke-opacity=".07"/>
   </g>
-  <rect x="254" y="60" width="88" height="88" rx="19" fill="#141414" stroke="#2c2c2c"/>
-  <circle cx="293.5" cy="98.8" r="16" fill="none" stroke="#e1e1e1" stroke-width="8"/>
-  <path d="M307.5 112.8 322 127.3" stroke="#3574fc" stroke-width="9.5" stroke-linecap="round"/>
+  <!-- assets/icons/1-cat-face.svg -->
+  <g transform="translate(254 60) scale(.171875)">
+    <defs>
+    <linearGradient id="s9" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#ff9550"/>
+    <stop offset="1" stop-color="#e2521f"/>
+    </linearGradient>
+    </defs>
+    <rect width="512" height="512" rx="116" fill="url(#s9)"/>
+    <path d="M92 300C84 220 88 150 100 100 104 84 120 80 132 92L196 150Q256 136 316 150L380 92C392 80 408 84 412 100 424 150 428 220 420 300 412 388 340 432 256 432S100 388 92 300Z" fill="#fff3e6"/>
+    <rect x="160" y="226" width="46" height="88" rx="23" fill="#3a1208"/>
+    <rect x="306" y="226" width="46" height="88" rx="23" fill="#3a1208"/>
+    <path d="M234 334H278L256 358Z" fill="#e2521f" stroke="#e2521f" stroke-width="14" stroke-linejoin="round"/>
+  </g>
   <g font-family="Ubuntu, Segoe UI, sans-serif" text-anchor="middle">
     <text x="298" y="202" font-size="34" font-weight="500" fill="#f2f2f2">RustySearch</text>
     <text x="298" y="228" font-size="14" fill="#a0a0a0">A light, simple browser with two engines</text>

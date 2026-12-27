@@ -27,6 +27,7 @@ mod imp {
     use std::collections::HashSet;
     use std::ffi::c_void;
     use std::io;
+    use std::path::{Path, PathBuf};
     use std::ptr;
     use std::thread;
     use std::time::Duration;
@@ -51,6 +52,10 @@ mod imp {
     use windows::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READWRITE,
+    };
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -67,7 +72,11 @@ mod imp {
         SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserPinned, IShellLinkW,
+        KF_FLAG_DEFAULT, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
+        SetWindowSubclass, ShellExecuteW, ShellLink,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GWL_STYLE, GetCursorPos,
         GetWindowLongPtrW, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed,
@@ -78,7 +87,7 @@ mod imp {
         TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE,
         WM_NCHITTEST, WS_THICKFRAME, WindowFromPoint,
     };
-    use windows::core::{HSTRING, PCSTR, PCWSTR, w};
+    use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
 
     /// Encrypts data so that only this Windows user can read it.
     pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -295,6 +304,108 @@ mod imp {
             }
         });
         true
+    }
+
+    /// Shows an icon of this program on its window and in the taskbar.
+    pub fn set_window_icon(window: &winit::window::Window, icon: u16) {
+        use winit::dpi::PhysicalSize;
+        use winit::platform::windows::{IconExtWindows, WindowExtWindows};
+        use winit::window::Icon;
+        let load = |points: f64| {
+            let size = (points * window.scale_factor()).round() as u32;
+            Icon::from_resource(icon, Some(PhysicalSize::new(size, size)))
+                .inspect_err(|error| log::error!("could not load icon {icon}: {error}"))
+                .ok()
+        };
+        window.set_window_icon(load(16.0));
+        window.set_taskbar_icon(load(32.0));
+    }
+
+    /// Gives every shortcut to `program` one of its icons, in the background.
+    pub fn set_shortcut_icon(program: PathBuf, icon: u16) {
+        thread::spawn(move || unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return;
+            }
+            for shortcut in shortcuts() {
+                if let Err(error) = change_shortcut(&shortcut, &program, icon) {
+                    log::error!("could not change {}: {error}", shortcut.display());
+                }
+            }
+            CoUninitialize();
+        });
+    }
+
+    /// The shortcuts on the desktop, in the Start menu and on the taskbar.
+    fn shortcuts() -> Vec<PathBuf> {
+        let pinned = known_folder(&FOLDERID_UserPinned).map(|folder| folder.join("TaskBar"));
+        let folders = [
+            known_folder(&FOLDERID_Desktop),
+            known_folder(&FOLDERID_Programs),
+            pinned,
+        ];
+        folders
+            .into_iter()
+            .flatten()
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .flat_map(|files| files.flatten().map(|file| file.path()))
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
+            })
+            .collect()
+    }
+
+    fn known_folder(folder: &GUID) -> Option<PathBuf> {
+        unsafe {
+            let path = SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None).ok()?;
+            let folder = path.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(path.0.cast()));
+            folder
+        }
+    }
+
+    /// Leaves shortcuts to other programs alone.
+    unsafe fn change_shortcut(
+        shortcut: &Path,
+        program: &Path,
+        icon: u16,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let file: IPersistFile = link.cast()?;
+            let path = HSTRING::from(shortcut);
+            file.Load(&path, STGM_READWRITE)?;
+
+            let mut buffer = [0u16; 1024];
+            link.GetPath(&mut buffer, ptr::null_mut(), 0)?;
+            let target = text(&buffer);
+            if !target.eq_ignore_ascii_case(&program.to_string_lossy()) {
+                return Ok(());
+            }
+            // Windows takes a number below zero as the number of a resource.
+            let wanted = -i32::from(icon);
+            let mut current = 0;
+            link.GetIconLocation(&mut buffer, &mut current)?;
+            if current == wanted && text(&buffer).eq_ignore_ascii_case(&target) {
+                return Ok(());
+            }
+            link.SetIconLocation(&HSTRING::from(target), wanted)?;
+            file.Save(&path, true)?;
+            SHChangeNotify(
+                SHCNE_UPDATEITEM,
+                SHCNF_PATHW,
+                Some(path.as_ptr().cast()),
+                None,
+            );
+            Ok(())
+        }
+    }
+
+    /// The text up to the zero that ends it.
+    fn text(buffer: &[u16]) -> String {
+        let length = buffer.iter().position(|unit| *unit == 0);
+        String::from_utf16_lossy(&buffer[..length.unwrap_or(buffer.len())])
     }
 
     /// Opens the page of Windows Settings where the user can pick the default browser.
@@ -590,6 +701,7 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use std::io;
+    use std::path::PathBuf;
 
     use super::{MenuItem, TitleBar};
     use crate::engine::Waker;
@@ -635,6 +747,10 @@ mod imp {
     pub fn take_links() -> Vec<String> {
         Vec::new()
     }
+
+    pub fn set_window_icon(_window: &winit::window::Window, _icon: u16) {}
+
+    pub fn set_shortcut_icon(_program: PathBuf, _icon: u16) {}
 
     pub fn open_default_apps() {}
 

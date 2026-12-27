@@ -2,6 +2,7 @@
 //! cookie handover. The web engine itself sits behind the [`Engine`] trait.
 
 pub mod app;
+mod app_icon;
 pub mod blocklist;
 pub mod cookies;
 pub mod engine;

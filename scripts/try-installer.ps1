@@ -65,12 +65,21 @@ $null = $setup.Handle
 Assert-Exit 'the update' $setup
 if (Get-Window rustysearch) { throw 'the update left the old copy running' }
 
-# The installed copy finds its Servo program.
-[IO.File]::WriteAllText("$env:RUSTYSEARCH_DATA\settings.json", '{"default_engine":"servo","welcomed":true}')
+# The installed copy finds its Servo program. The update made the shortcuts anew, so they need the chosen
+# icon again. The copy on the taskbar stands in for a pinned one.
+$pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+New-Item -ItemType Directory -Force $pins | Out-Null
+Copy-Item $links[0] "$pins\RustySearch.lnk"
+function Get-LinkIcon($Link) { (New-Object -ComObject WScript.Shell).CreateShortcut($Link).IconLocation }
+[IO.File]::WriteAllText("$env:RUSTYSEARCH_DATA\settings.json", '{"default_engine":"servo","welcomed":true,"app_icon":"night-dunes"}')
 Start-Process "$app\rustysearch.exe"
 Wait-Until 'Servo starts' 60 { Get-Window rustysearch-servo }
 Start-Sleep 5
 Save-Screen '4-servo'
+foreach ($link in $links + "$pins\RustySearch.lnk") {
+    Wait-Until "$link has the chosen icon" 10 { (Get-LinkIcon $link) -eq "$app\rustysearch.exe,-7" }
+}
+Remove-Item "$pins\RustySearch.lnk"
 
 # Uninstalling closes it too. The uninstaller continues in a copy of itself, so wait for the files.
 Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', "/LOG=`"$Output\uninstall.txt`""

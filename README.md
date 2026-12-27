@@ -29,6 +29,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - Middle-click or Ctrl+click opens a link in the background, next to its page
 - Can be your default browser, so that links from other apps open in it
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
+- Seven app icons to choose from in Settings, for the taskbar, the desktop and the Start menu
 - Background tabs go to sleep after 15 minutes, which frees their memory
 - Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
 - On YouTube, lets the graphics card decode the video where it can, instead of the processor
