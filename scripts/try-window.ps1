@@ -131,14 +131,13 @@ try {
     Click ($right - 69) ($outer.Top + 20)
     Assert 'Maximised' ([Win]::IsZoomed($window)) $true
     Click 300 0
-    Start-Sleep 5
     Save-Screen 'top-edge'
-    $session = Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json
-    Assert 'The active tab' $session.active 1
-
     Click ([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 1) 0
     if (-not $browser.WaitForExit(10000)) { throw 'the close button did not close RustySearch' }
     Assert 'Exit code' $browser.ExitCode 0
+    # Which tab is active is only saved with the next change to the tabs, or on closing.
+    $session = Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json
+    Assert 'The active tab' $session.active 1
 }
 finally {
     if (-not $browser.HasExited) { $browser.Kill() }
