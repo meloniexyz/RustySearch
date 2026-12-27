@@ -5,7 +5,7 @@
 //! run callbacks before they return.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::thread;
@@ -146,7 +146,12 @@ struct Inner {
     next_popup: Cell<u64>,
     events: RefCell<Vec<Event>>,
     imported: RefCell<Vec<Cookie>>,
+    /// Pages that start silent, or already are.
+    muted: RefCell<HashSet<TabId>>,
     shown: Cell<Option<TabId>>,
+    /// Whether the keyboard belongs to the page. It may not exist yet, and the user can start to type
+    /// an address while WebView2 is still making it.
+    focus_wanted: Cell<bool>,
     rect: Cell<PageRect>,
     dark: Cell<bool>,
     block_ads: Cell<bool>,
@@ -177,7 +182,9 @@ impl WebView2 {
             next_popup: Cell::new(1),
             events: RefCell::default(),
             imported: RefCell::default(),
+            muted: RefCell::default(),
             shown: Cell::new(None),
+            focus_wanted: Cell::new(false),
             rect: Cell::default(),
             dark: Cell::new(true),
             block_ads: Cell::new(true),
@@ -263,9 +270,12 @@ impl Engine for WebView2 {
     }
 
     fn set_muted(&mut self, tab: TabId, muted: bool) {
-        self.with_page(tab, "mute the page", |page| unsafe {
-            page.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted)
-        });
+        if muted {
+            self.0.muted.borrow_mut().insert(tab);
+        } else {
+            self.0.muted.borrow_mut().remove(&tab);
+        }
+        self.with_page(tab, "mute the page", |page| set_muted(page, muted));
     }
 
     fn find(&mut self) {
@@ -324,6 +334,7 @@ impl Engine for WebView2 {
     }
 
     fn focus_page(&mut self) {
+        self.0.focus_wanted.set(true);
         if let Some(tab) = self.0.shown.get() {
             self.with_page(tab, "focus the page", |page| unsafe {
                 page.controller
@@ -333,6 +344,7 @@ impl Engine for WebView2 {
     }
 
     fn focus_ui(&mut self) {
+        self.0.focus_wanted.set(false);
         unsafe {
             // Never pull focus away from another program. WebView2's find bar is a window of its own
             // that belongs to ours.
@@ -524,6 +536,9 @@ impl Inner {
         report("watch the windows of WebView2", self.watch_windows(&page));
         self.listen(tab, &page)?;
         self.apply_visibility(tab, &page);
+        if self.muted.borrow().contains(&tab) {
+            report("mute the page", set_muted(&page, true));
+        }
         // Sign-ins have to be in place before the first page loads.
         for cookie in self.imported.take() {
             report("carry a cookie over", add_cookie(&page.webview, &cookie));
@@ -608,7 +623,7 @@ impl Inner {
             },
             Start::Nothing => {}
         }
-        if self.shown.get() == Some(tab) {
+        if self.shown.get() == Some(tab) && self.focus_wanted.get() {
             unsafe {
                 page.controller
                     .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?
@@ -870,6 +885,7 @@ impl Inner {
     }
 
     fn close(&self, tab: TabId) {
+        self.muted.borrow_mut().remove(&tab);
         let page = self.pages.borrow_mut().remove(&tab);
         match page {
             Some(Page::Open(page)) => report("close the page", unsafe { page.controller.Close() }),
@@ -1275,6 +1291,10 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
         held(VK_SHIFT),
         held(VK_MENU),
     ))
+}
+
+fn set_muted(page: &OpenPage, muted: bool) -> Result<()> {
+    unsafe { page.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted) }
 }
 
 fn cookie_manager(webview: &ICoreWebView2) -> Result<ICoreWebView2CookieManager> {

@@ -162,6 +162,22 @@ try {
     Save-Screen 'pinned'
     Click 28 20
     Wait-Until 'a click opens the pinned tab' { (Get-Title) -eq 'asleep - RustySearch' }
+
+    # The page gets the keyboard back after leaving the address bar, closing a tab, and using a button.
+    Send '^l'
+    Send 'zz{ESC}'
+    Send 'k'
+    Wait-Until 'the page gets keys after leaving the address bar' { (Get-Title) -eq 'key 1 - RustySearch' }
+    Send '^t'
+    Send '^w'
+    Wait-Until 'closing a new tab shows the tab before it' { (Get-Title) -eq 'Start - RustySearch' }
+    Send 'k'
+    Wait-Until 'the page gets keys after closing a tab' { (Get-Title) -eq 'key 1 - RustySearch' }
+    Send '^1'
+    Click 134 62
+    Wait-Until 'the button reloads the page' { (Get-Title) -eq 'asleep - RustySearch' }
+    Send 'k'
+    Wait-Until 'the page gets keys after using a button' { (Get-Title) -eq 'key 1 - RustySearch' }
     $null = $browser.CloseMainWindow()
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close the second time' }
     $failures = Select-String -Path "$Output\log.txt", "$Output\log2.txt" -Pattern 'could not', 'too old'

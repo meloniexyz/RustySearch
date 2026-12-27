@@ -29,11 +29,14 @@ mod imp {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::ptr;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU16, Ordering};
     use std::thread;
     use std::time::Duration;
 
     use super::{MenuItem, TitleBar};
     use crate::engine::Waker;
+    use crate::store::WindowPlace;
 
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, RECT, WAIT_ABANDONED,
@@ -79,13 +82,14 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GWL_STYLE, GetCursorPos,
-        GetWindowLongPtrW, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed,
-        MB_ICONERROR, MB_OK, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW,
+        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic,
+        IsZoomed, MB_ICONERROR, MB_OK, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW,
         NCCALCSIZE_PARAMS, PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SMTO_ABORTIFHUNG,
-        SW_RESTORE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE,
-        WM_NCHITTEST, WS_THICKFRAME, WindowFromPoint,
+        SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
+        SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPLACEMENT, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE,
+        WM_NCHITTEST, WPF_RESTORETOMAXIMIZED, WS_THICKFRAME, WindowFromPoint,
     };
     use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
 
@@ -323,7 +327,13 @@ mod imp {
 
     /// Gives every shortcut to `program` one of its icons, in the background.
     pub fn set_shortcut_icon(program: PathBuf, icon: u16) {
+        // Someone who tries several icons quickly must end up with the last one.
+        static WANTED: AtomicU16 = AtomicU16::new(0);
+        static BUSY: Mutex<()> = Mutex::new(());
+        WANTED.store(icon, Ordering::SeqCst);
         thread::spawn(move || unsafe {
+            let _busy = BUSY.lock();
+            let icon = WANTED.load(Ordering::SeqCst);
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
                 return;
             }
@@ -520,6 +530,55 @@ mod imp {
         }
     }
 
+    /// Where the window is, or where it goes back to if it is maximised or minimised.
+    pub fn window_place(window: &winit::window::Window) -> Option<WindowPlace> {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetWindowPlacement(handle(window)?, &mut placement) }
+            .inspect_err(|error| log::error!("could not tell where the window is: {error}"))
+            .ok()?;
+        let area = placement.rcNormalPosition;
+        let show = placement.showCmd as i32;
+        Some(WindowPlace {
+            left: area.left,
+            top: area.top,
+            right: area.right,
+            bottom: area.bottom,
+            maximized: show == SW_SHOWMAXIMIZED.0
+                || show == SW_SHOWMINIMIZED.0 && placement.flags.contains(WPF_RESTORETOMAXIMIZED),
+        })
+    }
+
+    /// Moves a window that is not shown yet. Windows brings it back into view if its screen is gone.
+    pub fn place_window(window: &winit::window::Window, place: WindowPlace) {
+        let Some(handle) = handle(window) else {
+            return;
+        };
+        let placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            showCmd: SW_HIDE.0 as u32,
+            rcNormalPosition: RECT {
+                left: place.left,
+                top: place.top,
+                right: place.right,
+                bottom: place.bottom,
+            },
+            ..Default::default()
+        };
+        // Moving to a screen with another scale changes the size, so that takes a second time.
+        for _ in 0..2 {
+            if let Err(error) = unsafe { SetWindowPlacement(handle, &placement) } {
+                log::error!("could not put the window back: {error}");
+                return;
+            }
+        }
+        if place.maximized {
+            window.set_maximized(true);
+        }
+    }
+
     pub fn set_title_bar(title_bar: TitleBar) {
         TITLE_BAR.set(title_bar);
     }
@@ -705,6 +764,13 @@ mod imp {
 
     use super::{MenuItem, TitleBar};
     use crate::engine::Waker;
+    use crate::store::WindowPlace;
+
+    pub fn window_place(_window: &winit::window::Window) -> Option<WindowPlace> {
+        None
+    }
+
+    pub fn place_window(_window: &winit::window::Window, _place: WindowPlace) {}
 
     pub fn remove_title_bar(_window: &winit::window::Window) {}
 

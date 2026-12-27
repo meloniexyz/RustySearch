@@ -243,6 +243,8 @@ struct Browser {
     cursor: PhysicalPosition<f64>,
     /// A mouse button went down on the interface, which then gets the mouse until it is let go.
     interface_pressed: bool,
+    /// The user clicked the interface or left a text field, so the page may need the keyboard back.
+    focus_return: bool,
     page_rect: PageRect,
     shown: Option<TabId>,
 
@@ -276,6 +278,9 @@ impl Browser {
         );
 
         platform::remove_title_bar(&window);
+        if let Some(place) = store.window() {
+            platform::place_window(&window, place);
+        }
         platform::set_window_icon(&window, settings.app_icon.resource());
         // An update makes the shortcuts anew, with the usual icon.
         if settings.app_icon != AppIcon::default() {
@@ -363,6 +368,7 @@ impl Browser {
             modifiers: ModifiersState::empty(),
             cursor: PhysicalPosition::default(),
             interface_pressed: false,
+            focus_return: false,
             page_rect: PageRect::default(),
             shown: None,
             drawn_at: Instant::now(),
@@ -406,9 +412,6 @@ impl Browser {
                 if minimized != self.minimized {
                     self.minimized = minimized;
                     self.show_active_page();
-                    if !minimized && self.shown.is_some() {
-                        self.engine.focus_page();
-                    }
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -422,6 +425,8 @@ impl Browser {
                     self.engine.exit_fullscreen();
                     return;
                 }
+                // egui takes the focus from a text field in the next frame.
+                self.focus_return |= key.logical_key == Key::Named(NamedKey::Escape);
             }
             _ => {}
         }
@@ -430,6 +435,7 @@ impl Browser {
             && !self.interface_pressed
             && contains(self.page_rect, self.cursor);
         if let WindowEvent::MouseInput { state, .. } = event {
+            self.focus_return |= self.interface_pressed && state == ElementState::Released;
             self.interface_pressed = state == ElementState::Pressed && !over_page;
         }
         if self.engine.window_event(&event, over_page) {
@@ -586,7 +592,23 @@ impl Browser {
         for action in actions {
             self.act(action);
         }
+        // A menu that is about to open comes first.
+        if self.tab_menu.is_none() && std::mem::take(&mut self.focus_return) {
+            self.return_focus();
+        }
         self.update_title();
+    }
+
+    /// Gives the keyboard to the page, so that keys like Space work, unless someone is typing here.
+    fn return_focus(&mut self) {
+        let typing = self.editing.wants_focus()
+            || self
+                .egui_state
+                .egui_ctx()
+                .memory(|memory| memory.focused().is_some());
+        if self.shown.is_some() && !typing {
+            self.engine.focus_page();
+        }
     }
 
     fn act(&mut self, action: Action) {
@@ -600,10 +622,7 @@ impl Browser {
                 self.settings_open = false;
                 self.tabs.select(id);
                 self.show_active_page();
-                // Keys like Space and Ctrl+F are meant for the page from now on.
-                if self.shown.is_some() {
-                    self.engine.focus_page();
-                }
+                self.return_focus();
             }
             Action::ToggleMute(id) => {
                 if let Some(tab) = self.tabs.get_mut(id) {
@@ -668,7 +687,9 @@ impl Browser {
                     self.leave(Some(self.settings.default_engine));
                 } else {
                     self.show_active_page();
-                    self.editing.focus_address();
+                    if self.tabs.active().is_blank() {
+                        self.editing.focus_address();
+                    }
                 }
             }
             Action::Minimize => self.window.set_minimized(true),
@@ -714,7 +735,7 @@ impl Browser {
             entry(if pinned { "Unpin" } else { "Pin" }, !url.is_empty()),
             entry(
                 if muted { "Unmute" } else { "Mute" },
-                awake && self.kind.can_mute(),
+                (awake || muted) && self.kind.can_mute(),
             ),
             SEPARATOR,
             entry("Close", true),
@@ -746,6 +767,7 @@ impl Browser {
             Some(9) => self.run_shortcut(Shortcut::ReopenTab),
             _ => {}
         }
+        self.return_focus();
     }
 
     /// Closes the tabs at the chosen places. `keep` is not one of them, and comes to the front if
@@ -940,10 +962,17 @@ impl Browser {
             tab.awake = true;
             tab.crashed = false;
             self.engine.open(id, &tab.url);
+            if tab.muted {
+                self.engine.set_muted(id, true);
+            }
         }
         if page != self.shown {
             self.shown = page;
             self.engine.show(page);
+            // Keys like Space and Ctrl+F are meant for the new page from now on.
+            if page.is_some() {
+                self.engine.focus_page();
+            }
         }
         self.window.request_redraw();
     }
@@ -1101,7 +1130,6 @@ impl Browser {
             tab.awake = false;
             tab.loading = false;
             tab.audio = false;
-            tab.muted = false;
             tab.back = false;
             tab.forward = false;
         }
@@ -1133,6 +1161,7 @@ impl Browser {
             ready: !export,
         });
         self.set_page_fullscreen(false);
+        self.set_window_fullscreen(false);
         self.save_now();
         self.tidy_favicons();
         if switch_to.is_some() {
@@ -1169,6 +1198,11 @@ impl Browser {
         self.save_at = None;
         self.store.save_session(&self.tabs.session());
         self.store.save_history(&self.history);
+        if self.window.fullscreen().is_none()
+            && let Some(place) = platform::window_place(&self.window)
+        {
+            self.store.save_window(place);
+        }
     }
 
     /// Runs whatever is due, and returns when to wake up next. `None` means only for events.

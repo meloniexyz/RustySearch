@@ -138,9 +138,24 @@ try {
     # Which tab is active is only saved with the next change to the tabs, or on closing.
     $session = Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json
     Assert 'The active tab' $session.active 1
+
+    # It comes back the way it was: maximised, with the same place to go back to.
+    $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log2.txt"
+    $null = $browser.Handle
+    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowHandle -eq 0; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
+    $window = $browser.MainWindowHandle
+    Start-Sleep 1
+    Assert 'Maximised after opening again' ([Win]::IsZoomed($window)) $true
+    Save-Screen 'opened-again'
+    $null = [Win]::ShowWindow($window, 9)
+    Start-Sleep 1
+    $again = New-Object Win+Rect; $null = [Win]::GetWindowRect($window, [ref]$again)
+    foreach ($side in 'Left', 'Top', 'Right', 'Bottom') { Assert "$side of the window" $again.$side $outer.$side }
+    $null = $browser.CloseMainWindow()
+    if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close the second time' }
 }
 finally {
     if (-not $browser.HasExited) { $browser.Kill() }
-    Get-Content "$Output\log.txt"
+    Get-Content "$Output\log.txt", "$Output\log2.txt" -ErrorAction SilentlyContinue
     Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
 }

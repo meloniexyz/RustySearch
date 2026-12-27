@@ -148,6 +148,11 @@ impl Editing {
         self.focus_address = true;
     }
 
+    /// Whether the address bar is about to get the keyboard.
+    pub fn wants_focus(&self) -> bool {
+        self.focus_address
+    }
+
     /// Whether the list of suggestions is open.
     pub fn suggesting(&self) -> bool {
         !self.suggestions.is_empty()
@@ -1607,6 +1612,33 @@ mod tests {
         let url = "https://www.youtube.com/".into();
         assert_eq!(strip.actions, [Action::Open(url)]);
         assert!(!strip.editing.suggesting());
+    }
+
+    #[test]
+    fn a_click_selects_the_whole_address() {
+        let mut strip = address_bar();
+        let address = "https://example.com/a/long/address";
+        strip.tabs.active_mut().url = address.into();
+        strip.frame(key(Key::Escape));
+        strip.frame(Vec::new());
+        let at = pos2(300.0, TAB_STRIP_HEIGHT + 22.0);
+        let press = |pressed| {
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]
+        };
+        strip.frame(vec![egui::Event::PointerMoved(at)]);
+        strip.frame(press(true));
+        // A click takes several frames, and the hand is never quite still.
+        strip.frame(Vec::new());
+        strip.frame(vec![egui::Event::PointerMoved(at + vec2(1.0, 0.0))]);
+        strip.frame(press(false));
+        strip.frame(Vec::new());
+        strip.frame(text("x"));
+        assert_eq!(strip.editing.address, "x");
     }
 
     #[test]

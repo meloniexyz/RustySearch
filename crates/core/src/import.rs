@@ -20,6 +20,9 @@ pub struct Source {
     folder: PathBuf,
 }
 
+/// Bookmarks on this computer, and those that Chrome keeps apart for a signed-in account.
+const CHROMIUM_BOOKMARKS: [&str; 2] = ["Bookmarks", "AccountBookmarks"];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Chromium,
@@ -74,7 +77,9 @@ fn profiles(root: &Path, kind: Kind) -> Vec<(String, PathBuf)> {
     let folders = subfolders(root).chain([root.to_owned()]);
     folders
         .filter(|folder| match kind {
-            Kind::Chromium => folder.join("Bookmarks").is_file(),
+            Kind::Chromium => CHROMIUM_BOOKMARKS
+                .iter()
+                .any(|name| folder.join(name).is_file()),
             Kind::Firefox => newest_backup(folder).is_some(),
         })
         .map(|folder| {
@@ -109,9 +114,15 @@ impl Source {
         let mut found = Vec::new();
         match self.kind {
             Kind::Chromium => {
-                let file = read_json(&self.folder.join("Bookmarks"))?;
-                for root in ["bookmark_bar", "other", "synced"] {
-                    collect(&file["roots"][root], "", &mut found);
+                for name in CHROMIUM_BOOKMARKS {
+                    let file = match read_json(&self.folder.join(name)) {
+                        // Most profiles have only one of the two.
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        file => file?,
+                    };
+                    for root in ["bookmark_bar", "other", "synced"] {
+                        collect(&file["roots"][root], "", &mut found);
+                    }
                 }
             }
             Kind::Firefox => {
@@ -309,6 +320,28 @@ mod tests {
         assert_eq!(settings.theme, Theme::Light);
         assert_eq!(settings.search, SearchEngine::DuckDuckGo);
         assert!(!settings.restore_tabs);
+    }
+
+    #[test]
+    fn reads_the_bookmarks_of_a_signed_in_account() {
+        let root = temporary_store("import-account").path("");
+        let profile = root.join("Google/Chrome/User Data/Default");
+        let file = |url: &str| {
+            format!(
+                r#"{{"roots":{{"bookmark_bar":{{"children":[{{"type":"url","name":"Site","url":"{url}"}}]}}}}}}"#
+            )
+        };
+        write(
+            profile.join("AccountBookmarks"),
+            file("https://account.example/"),
+        );
+        let account = bookmark("Site", "https://account.example/", "");
+        let found = |root| find(root, root)[0].bookmarks().unwrap();
+        assert_eq!(found(&root), std::slice::from_ref(&account));
+
+        write(profile.join("Bookmarks"), file("https://local.example/"));
+        let local = bookmark("Site", "https://local.example/", "");
+        assert_eq!(found(&root), [local, account]);
     }
 
     #[test]

@@ -28,6 +28,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
   and always come back, and a click on the speaker mutes a tab
 - Middle-click or Ctrl+click opens a link in the background, next to its page
 - Can be your default browser, so that links from other apps open in it
+- Opens where you left it, with the window at the same place and size
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Seven app icons to choose from in Settings, for the taskbar, the desktop and the Start menu
 - Background tabs go to sleep after 15 minutes, which frees their memory
