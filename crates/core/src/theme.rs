@@ -64,6 +64,8 @@ impl Palette {
 }
 
 pub fn apply(ctx: &egui::Context, theme: Theme, accent: Accent) {
+    // Ctrl with plus and minus is for the page, not for our own buttons.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
     let palette = Palette::of(theme, accent);
     let mut visuals = match theme {
         Theme::Dark => Visuals::dark(),

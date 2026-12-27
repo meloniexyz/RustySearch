@@ -19,6 +19,7 @@ mod theme;
 mod ui;
 mod update;
 mod welcome;
+mod zoom;
 
 pub use app::run;
 pub use cookies::{Cookie, SameSite};

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::app_icon::AppIcon;
 use crate::engine::EngineKind;
 use crate::history::History;
+use crate::zoom::Zoom;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -204,6 +205,14 @@ impl Store {
 
     pub fn save_history(&self, history: &History) {
         self.write("history.json", history);
+    }
+
+    pub fn zoom(&self) -> Zoom {
+        read(&self.path("zoom.json"))
+    }
+
+    pub fn save_zoom(&self, zoom: &Zoom) {
+        self.write("zoom.json", zoom);
     }
 
     pub fn session(&self) -> Session {

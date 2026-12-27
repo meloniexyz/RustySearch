@@ -24,6 +24,7 @@ use crate::theme::{self, Palette};
 use crate::ui::{self, Action, Editing, View};
 use crate::update::{self, Installer, Status, Updater};
 use crate::welcome::Welcome;
+use crate::zoom::{self, Zoom};
 use crate::{import, omnibox, platform};
 
 const SAVE_DELAY: Duration = Duration::from_secs(3);
@@ -216,6 +217,7 @@ struct Browser {
     settings: Settings,
     bookmarks: Vec<Bookmark>,
     history: History,
+    zoom: Zoom,
     favicons: Favicons,
     tabs: Tabs,
     editing: Editing,
@@ -346,6 +348,7 @@ impl Browser {
             kind: app.kind,
             bookmarks: store.bookmarks(),
             history: store.history(),
+            zoom: store.zoom(),
             favicons: Favicons::new(store.path("icons")),
             store,
             settings,
@@ -512,6 +515,7 @@ impl Browser {
             tabs: &self.tabs,
             bookmarks: &self.bookmarks,
             history: &self.history,
+            zoom: self.zoom.get(&self.tabs.active().url),
             favicons: &self.favicons,
             settings_open: self.settings_open,
             fullscreen: self.page_fullscreen,
@@ -654,6 +658,7 @@ impl Browser {
                 }
             }
             Action::Stop => self.engine.stop(active),
+            Action::ResetZoom => self.set_zoom(active, zoom::USUAL),
             Action::ToggleBookmark => self.toggle_bookmark(),
             Action::RemoveBookmark(url) => {
                 self.bookmarks.retain(|bookmark| bookmark.url != url);
@@ -902,6 +907,11 @@ impl Browser {
                 let fullscreen = self.window.fullscreen().is_none();
                 self.set_window_fullscreen(fullscreen);
             }
+            Shortcut::ZoomIn | Shortcut::ZoomOut => {
+                let percent = self.zoom.get(&self.tabs.active().url);
+                self.set_zoom(active, zoom::step(percent, shortcut == Shortcut::ZoomIn));
+            }
+            Shortcut::ResetZoom => self.set_zoom(active, zoom::USUAL),
             Shortcut::Settings => self.act(Action::ShowSettings(!self.settings_open)),
         }
         self.window.request_redraw();
@@ -934,6 +944,23 @@ impl Browser {
         self.save_soon();
     }
 
+    /// Shows the site of a tab larger or smaller, in every tab and from now on.
+    fn set_zoom(&mut self, id: TabId, percent: u16) {
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        let Some(site) = zoom::site(&tab.url) else {
+            return;
+        };
+        self.zoom.set(&tab.url, percent);
+        for tab in self.tabs.iter().filter(|tab| tab.awake) {
+            if zoom::site(&tab.url).as_ref() == Some(&site) {
+                self.engine.set_zoom(tab.id, percent);
+            }
+        }
+        self.save_soon();
+    }
+
     /// Takes the active tab to an address.
     fn go(&mut self, url: String) {
         self.settings_open = false;
@@ -962,6 +989,7 @@ impl Browser {
             tab.awake = true;
             tab.crashed = false;
             self.engine.open(id, &tab.url);
+            self.engine.set_zoom(id, self.zoom.get(&tab.url));
             if tab.muted {
                 self.engine.set_muted(id, true);
             }
@@ -1055,6 +1083,7 @@ impl Browser {
                     if self.settings.history {
                         self.history.visit(&url);
                     }
+                    self.engine.set_zoom(id, self.zoom.get(&url));
                     tab.url = url;
                 }
                 self.save_soon();
@@ -1086,6 +1115,7 @@ impl Browser {
                     self.set_page_fullscreen(fullscreen);
                 }
             }
+            Event::Zoom(id, percent) => self.set_zoom(id, percent),
             Event::Popup { token, background } => {
                 // Only the page in front can be clicked, so the new tab came from there.
                 let opener = self.tabs.active().id;
@@ -1198,6 +1228,7 @@ impl Browser {
         self.save_at = None;
         self.store.save_session(&self.tabs.session());
         self.store.save_history(&self.history);
+        self.store.save_zoom(&self.zoom);
         if self.window.fullscreen().is_none()
             && let Some(place) = platform::window_place(&self.window)
         {

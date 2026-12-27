@@ -21,6 +21,7 @@ use crate::tabs::{Tab, Tabs};
 use crate::theme::Palette;
 use crate::update::{Status, Version};
 use crate::welcome::{self, Welcome};
+use crate::zoom;
 
 const SIDEBAR_WIDTH: f32 = 236.0;
 /// The tabs stand in for the title bar, so the window buttons are in here too.
@@ -59,6 +60,7 @@ pub enum Action {
     Forward,
     Reload,
     Stop,
+    ResetZoom,
     ToggleBookmark,
     RemoveBookmark(String),
     ShowSettings(bool),
@@ -90,6 +92,8 @@ pub struct View<'a> {
     pub tabs: &'a Tabs,
     pub bookmarks: &'a [Bookmark],
     pub history: &'a History,
+    /// Of the page in front, in percent.
+    pub zoom: u16,
     pub favicons: &'a Favicons,
     pub settings_open: bool,
     pub fullscreen: bool,
@@ -903,6 +907,14 @@ fn toolbar(
             if icon_button(ui, palette, icon, label, !tab.is_blank()).clicked() {
                 actions.push(Action::ToggleBookmark);
             }
+            if view.zoom != zoom::USUAL && view.shows_page() {
+                let label = format!("{}%", view.zoom);
+                let button = ui.add(egui::Button::new(label).frame_when_inactive(false));
+                button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Reset zoom"));
+                if button.clicked() {
+                    actions.push(Action::ResetZoom);
+                }
+            }
             ui.add_space(4.0);
             address_bar(ui, view, tab, editing, actions);
         });
@@ -1480,6 +1492,7 @@ mod tests {
         editing: Editing,
         settings: Settings,
         history: History,
+        zoom: u16,
         favicons: Favicons,
         actions: Vec<Action>,
         time: f64,
@@ -1501,6 +1514,7 @@ mod tests {
                 editing: Editing::default(),
                 settings: Settings::default(),
                 history: History::default(),
+                zoom: 100,
                 favicons: Favicons::new("nowhere".into()),
                 actions: Vec::new(),
                 time: 0.0,
@@ -1524,6 +1538,7 @@ mod tests {
                 tabs: &self.tabs,
                 bookmarks: &[],
                 history: &self.history,
+                zoom: self.zoom,
                 favicons: &self.favicons,
                 settings_open: false,
                 fullscreen: false,
@@ -1710,6 +1725,31 @@ mod tests {
             }]);
         }
         assert_eq!(strip.actions, [Action::TabMenu(id)]);
+    }
+
+    #[test]
+    fn a_click_on_the_zoom_resets_it() {
+        let mut strip = Strip::new(1);
+        // Left of the settings and the star.
+        let at = pos2(900.0, TAB_STRIP_HEIGHT + 22.0);
+        for zoom in [100, 125] {
+            strip.zoom = zoom;
+            strip.frame(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                strip.frame(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+            let expected: &[Action] = if zoom == 100 {
+                &[]
+            } else {
+                &[Action::ResetZoom]
+            };
+            assert_eq!(strip.actions, expected);
+        }
     }
 
     // Three tabs fill the room at their full width, so they start at 8, 228 and 448.

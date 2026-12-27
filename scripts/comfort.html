@@ -8,4 +8,5 @@
   if (location.search) document.title = location.search.slice(1);
   let keys = 0;
   addEventListener('keydown', (event) => { if (event.key === 'k') document.title = `key ${++keys}`; });
+  addEventListener('keydown', (event) => { if (event.key === 'q') document.title = `size ${Math.round(devicePixelRatio * 100)}`; });
 </script>

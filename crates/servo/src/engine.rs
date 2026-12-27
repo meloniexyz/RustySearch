@@ -356,6 +356,12 @@ impl Engine for ServoEngine {
         }
     }
 
+    fn set_zoom(&mut self, tab: TabId, percent: u16) {
+        if let Some(webview) = self.tab(tab) {
+            webview.set_page_zoom(f32::from(percent) / 100.0);
+        }
+    }
+
     fn show(&mut self, tab: Option<TabId>) {
         let before = self.shown();
         self.state.shown.set(tab);
@@ -468,6 +474,20 @@ impl Engine for ServoEngine {
             }
             WindowEvent::MouseInput { state, button, .. } if over_page => {
                 self.press(&webview, *button, *state);
+                true
+            }
+            WindowEvent::MouseWheel { delta, .. } if over_page && self.modifiers.control_key() => {
+                let up = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(*y),
+                    MouseScrollDelta::PixelDelta(delta) => delta.y,
+                };
+                if up != 0.0 {
+                    self.state.send(Event::Shortcut(if up > 0.0 {
+                        Shortcut::ZoomIn
+                    } else {
+                        Shortcut::ZoomOut
+                    }));
+                }
                 true
             }
             WindowEvent::MouseWheel { delta, .. } if over_page => {

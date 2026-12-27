@@ -178,6 +178,43 @@ try {
     Wait-Until 'the button reloads the page' { (Get-Title) -eq 'asleep - RustySearch' }
     Send 'k'
     Wait-Until 'the page gets keys after using a button' { (Get-Title) -eq 'key 1 - RustySearch' }
+
+    # Zoom belongs to a site: it stays when the page loads again, and other sites keep their size.
+    function Get-Size { Start-Sleep 1; Send 'q'; (Get-Title) -replace ' - RustySearch', '' }
+    function Assert-Size($What, $Expected) {
+        $size = Get-Size
+        if ($size -ne $Expected) { Save-Screen 'failed'; throw "$What has $size, not $Expected" }
+        "$What has $size"
+    }
+    Assert-Size 'the page' 'size 100'
+    $null = [Pointer]::SetCursorPos($corner.X + 200, $corner.Y + 400)
+    [Pointer]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+    foreach ($notch in 1, 2) {
+        [Pointer]::mouse_event(0x800, 0, 0, 120, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+    }
+    [Pointer]::keybd_event(0x11, 0, 2, [IntPtr]::Zero)
+    $zoomed = Get-Size
+    if ($zoomed -eq 'size 100') { throw 'the wheel does not zoom' }
+    "the wheel zooms to $zoomed"
+    Save-Screen 'zoomed'
+    Click 134 62
+    Wait-Until 'the zoomed page loads again' { (Get-Title) -eq 'asleep - RustySearch' }
+    Assert-Size 'the page after loading again' $zoomed
+    Send '^2'
+    Assert-Size 'the other site' 'size 100'
+    Send '^l'
+    Send 'localhost:9334/comfort.html?same-site{ENTER}'
+    Wait-Until 'the other tab goes to the zoomed site' { (Get-Title) -eq 'same-site - RustySearch' }
+    Assert-Size 'the zoomed site in another tab' $zoomed
+    Send '%{LEFT}'
+    Assert-Size 'the other site after going back' 'size 100'
+    Send '^1'
+    Start-Sleep 4
+    $kept = (Get-Content "$env:RUSTYSEARCH_DATA\zoom.json" -Raw | ConvertFrom-Json).localhost
+    if ("size $kept" -ne $zoomed) { throw "kept $kept, not $zoomed" }
+    Send '^0'
+    Assert-Size 'the page after Ctrl+0' 'size 100'
     $null = $browser.CloseMainWindow()
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close the second time' }
     $failures = Select-String -Path "$Output\log.txt", "$Output\log2.txt" -Pattern 'could not', 'too old'

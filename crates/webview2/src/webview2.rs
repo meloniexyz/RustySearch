@@ -26,7 +26,7 @@ use webview2_com::{
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
-    WindowCloseRequestedEventHandler, take_pwstr,
+    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::IStream;
@@ -36,8 +36,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_OEM_COMMA,
-    VK_RIGHT, VK_SHIFT, VK_TAB,
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_NUMPAD0,
+    VK_OEM_COMMA, VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -148,6 +148,8 @@ struct Inner {
     imported: RefCell<Vec<Cookie>>,
     /// Pages that start silent, or already are.
     muted: RefCell<HashSet<TabId>>,
+    /// In percent. Kept here because a page may not exist yet.
+    zoom: RefCell<HashMap<TabId, u16>>,
     shown: Cell<Option<TabId>>,
     /// Whether the keyboard belongs to the page. It may not exist yet, and the user can start to type
     /// an address while WebView2 is still making it.
@@ -183,6 +185,7 @@ impl WebView2 {
             events: RefCell::default(),
             imported: RefCell::default(),
             muted: RefCell::default(),
+            zoom: RefCell::default(),
             shown: Cell::new(None),
             focus_wanted: Cell::new(false),
             rect: Cell::default(),
@@ -276,6 +279,11 @@ impl Engine for WebView2 {
             self.0.muted.borrow_mut().remove(&tab);
         }
         self.with_page(tab, "mute the page", |page| set_muted(page, muted));
+    }
+
+    fn set_zoom(&mut self, tab: TabId, percent: u16) {
+        self.0.zoom.borrow_mut().insert(tab, percent);
+        self.with_page(tab, "zoom the page", |page| set_zoom(page, percent));
     }
 
     fn find(&mut self) {
@@ -538,6 +546,10 @@ impl Inner {
         self.apply_visibility(tab, &page);
         if self.muted.borrow().contains(&tab) {
             report("mute the page", set_muted(&page, true));
+        }
+        let zoom = self.zoom.borrow().get(&tab).copied();
+        if let Some(percent) = zoom {
+            report("zoom the page", set_zoom(&page, percent));
         }
         // Sign-ins have to be in place before the first page loads.
         for cookie in self.imported.take() {
@@ -886,6 +898,7 @@ impl Inner {
 
     fn close(&self, tab: TabId) {
         self.muted.borrow_mut().remove(&tab);
+        self.zoom.borrow_mut().remove(&tab);
         let page = self.pages.borrow_mut().remove(&tab);
         match page {
             Some(Page::Open(page)) => report("close the page", unsafe { page.controller.Close() }),
@@ -1097,6 +1110,22 @@ impl Inner {
                 &mut token,
             )?;
 
+            // Only the user causes this: the wheel, a touchpad, or the keys for plus and minus.
+            let inner = self.clone();
+            page.controller.add_ZoomFactorChanged(
+                &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                    if let Some(controller) = controller {
+                        let mut factor = 1.0;
+                        controller.ZoomFactor(&mut factor)?;
+                        let percent = (factor * 100.0).round() as u16;
+                        log::debug!("the user zooms tab {tab} to {percent}%");
+                        inner.send(Event::Zoom(tab, percent));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
             let inner = self.clone();
             page.controller.add_GotFocus(
                 &FocusChangedEventHandler::create(Box::new(move |_, _| {
@@ -1280,6 +1309,7 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
         VK_LEFT => "Left".to_owned(),
         VK_RIGHT => "Right".to_owned(),
         VK_OEM_COMMA => ",".to_owned(),
+        VK_NUMPAD0 => "0".to_owned(),
         // Letters and digits have the same codes as in ASCII.
         VIRTUAL_KEY(code @ (0x30..=0x39 | 0x41..=0x5a)) => char::from(code as u8).to_string(),
         _ => return Ok(None),
@@ -1295,6 +1325,11 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
 
 fn set_muted(page: &OpenPage, muted: bool) -> Result<()> {
     unsafe { page.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted) }
+}
+
+/// WebView2 goes back to this size whenever a page loads.
+fn set_zoom(page: &OpenPage, percent: u16) -> Result<()> {
+    unsafe { page.controller.SetZoomFactor(f64::from(percent) / 100.0) }
 }
 
 fn cookie_manager(webview: &ICoreWebView2) -> Result<ICoreWebView2CookieManager> {

@@ -24,6 +24,8 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
   a sidebar for bookmarks
 - Suggests open tabs, bookmarks and visited pages while you type an address, and finishes the names of
   sites you visit. The list of pages stays on your PC, and Settings can turn it off or clear it
+- Remembers how far you zoomed each site. Ctrl with the wheel, plus or minus zooms, and a click on the
+  number next to the address bar goes back
 - A right-click menu on tabs to pin, duplicate, mute or close them. Pinned tabs show only their icon
   and always come back, and a click on the speaker mutes a tab
 - Middle-click or Ctrl+click opens a link in the background, next to its page
@@ -62,6 +64,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 | Ctrl+, | Settings |
 | Ctrl+F | Find text in the page (WebView2) |
 | Ctrl+J | Downloads (WebView2) |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom in, zoom out, usual size |
 | F11 | Full screen |
 
 ## Building

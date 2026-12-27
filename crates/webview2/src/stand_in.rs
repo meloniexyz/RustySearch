@@ -37,6 +37,7 @@ impl Engine for StandIn {
     fn forward(&mut self, _tab: TabId) {}
     fn reload(&mut self, _tab: TabId) {}
     fn stop(&mut self, _tab: TabId) {}
+    fn set_zoom(&mut self, _tab: TabId, _percent: u16) {}
     fn show(&mut self, _tab: Option<TabId>) {}
     fn set_page_rect(&mut self, _rect: PageRect) {}
     fn focus_page(&mut self) {}
