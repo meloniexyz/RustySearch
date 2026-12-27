@@ -18,7 +18,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         slow = self.path == "/slow.bin"
         page = self.path.startswith("/page")
-        self.send_response(200)
+        # An empty answer would count as a broken site icon.
+        self.send_response(404 if self.path == "/favicon.ico" else 200)
         self.send_header("Content-Type", "application/octet-stream" if slow else "text/html")
         self.send_header("Content-Length", str(SECONDS * 1024 if slow else len(PAGE) if page else 0))
         self.end_headers()
