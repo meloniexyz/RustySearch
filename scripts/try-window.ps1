@@ -24,6 +24,9 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w, ref Point p);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w, out Rect r);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, int message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string name, string title);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, int message, IntPtr a, IntPtr b);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr w);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int how);
@@ -153,9 +156,27 @@ try {
     foreach ($side in 'Left', 'Top', 'Right', 'Bottom') { Assert "$side of the window" $again.$side $outer.$side }
     $null = $browser.CloseMainWindow()
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close the second time' }
+
+    # Closing it the moment it shows, while the web engine still starts, has to end it as well.
+    for ($round = 1; $round -le 20; $round++) {
+        $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log3.txt"
+        $null = $browser.Handle
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($watch.Elapsed.TotalSeconds -gt 20) { throw "no window in round $round" }
+            Start-Sleep -Milliseconds 5
+            $window = [Win]::FindWindow('RustySearchWindow', $null)
+        } until ($window -ne [IntPtr]::Zero -and [Win]::IsWindowVisible($window))
+        # A little later each time, to meet different moments of the start.
+        Start-Sleep -Milliseconds (15 * ($round - 1))
+        $null = [Win]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        if (-not $browser.WaitForExit(10000)) { Save-Screen 'stuck'; throw "RustySearch did not end in round $round" }
+        if ($browser.ExitCode -ne 0) { throw "RustySearch ended with $($browser.ExitCode) in round $round" }
+    }
+    'It ended all 20 times it was closed right after opening'
 }
 finally {
     if (-not $browser.HasExited) { $browser.Kill() }
-    Get-Content "$Output\log.txt", "$Output\log2.txt" -ErrorAction SilentlyContinue
+    Get-Content "$Output\log.txt", "$Output\log2.txt", "$Output\log3.txt" -ErrorAction SilentlyContinue
     Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
 }
