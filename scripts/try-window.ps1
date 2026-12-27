@@ -165,7 +165,7 @@ try {
         do {
             if ($watch.Elapsed.TotalSeconds -gt 20) { throw "no window in round $round" }
             Start-Sleep -Milliseconds 5
-            $window = [Win]::FindWindow('RustySearchWindow', $null)
+            $window = [Win]::FindWindow('RustySearchWindow', [NullString]::Value)
         } until ($window -ne [IntPtr]::Zero -and [Win]::IsWindowVisible($window))
         # A little later each time, to meet different moments of the start.
         Start-Sleep -Milliseconds (15 * ($round - 1))
