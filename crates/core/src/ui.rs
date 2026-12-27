@@ -157,6 +157,11 @@ impl Editing {
         self.focus_address
     }
 
+    /// Whether a tab is held with the mouse.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// Whether the list of suggestions is open.
     pub fn suggesting(&self) -> bool {
         !self.suggestions.is_empty()

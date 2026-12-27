@@ -29,7 +29,10 @@ use crate::{import, omnibox, platform};
 
 const SAVE_DELAY: Duration = Duration::from_secs(3);
 const COOKIE_EXPORT_LIMIT: Duration = Duration::from_secs(5);
+/// Between two drawings of the window. Plenty for hovering and typing, and it saves work.
 const FRAME: Duration = Duration::from_millis(16);
+/// The least time between two drawings, however fast the screen is.
+const SHORTEST_FRAME: Duration = Duration::from_millis(2);
 const MEMORY_REFRESH: Duration = Duration::from_secs(2);
 /// When to look for updates: soon, but not while the first pages load, and then now and again.
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(30);
@@ -251,6 +254,11 @@ struct Browser {
     shown: Option<TabId>,
 
     drawn_at: Instant,
+    /// How long that took.
+    drawing: Duration,
+    /// How long the screen shows one picture. Read again whenever the interface is pressed, as the
+    /// window can be on another screen by then.
+    screen_frame: Duration,
     repaint_at: Option<Instant>,
     save_at: Option<Instant>,
     memory: Option<u64>,
@@ -375,6 +383,8 @@ impl Browser {
             page_rect: PageRect::default(),
             shown: None,
             drawn_at: Instant::now(),
+            drawing: Duration::ZERO,
+            screen_frame: FRAME,
             repaint_at: None,
             save_at: None,
             memory: None,
@@ -440,6 +450,9 @@ impl Browser {
         if let WindowEvent::MouseInput { state, .. } = event {
             self.focus_return |= self.interface_pressed && state == ElementState::Released;
             self.interface_pressed = state == ElementState::Pressed && !over_page;
+            if self.interface_pressed {
+                self.screen_frame = screen_frame(&self.window);
+            }
         }
         if self.engine.window_event(&event, over_page) {
             return;
@@ -468,7 +481,7 @@ impl Browser {
         {
             // A mouse can report a thousand moves a second. The screen shows far fewer.
             if let WindowEvent::CursorMoved { .. } = event {
-                let soon = self.drawn_at + FRAME;
+                let soon = self.drawn_at + self.pause();
                 self.repaint_at = Some(self.repaint_at.map_or(soon, |time| time.min(soon)));
             } else {
                 self.window.request_redraw();
@@ -501,7 +514,8 @@ impl Browser {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        if self.settings_open && self.memory_at <= Instant::now() {
+        let started = Instant::now();
+        if self.settings_open && self.memory_at <= started {
             self.memory = platform::memory_usage();
             self.memory_at = Instant::now() + MEMORY_REFRESH;
         }
@@ -575,8 +589,12 @@ impl Browser {
             .get(&ViewportId::ROOT)
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
         self.drawn_at = Instant::now();
+        self.drawing = self.drawn_at - started;
+        if self.editing.dragging() {
+            log::debug!("drew the dragged tab in {:?}", self.drawing);
+        }
         // Animations ask for the next frame at once, which would keep a processor core busy.
-        self.repaint_at = self.drawn_at.checked_add(delay.max(FRAME));
+        self.repaint_at = self.drawn_at.checked_add(delay.max(self.pause()));
 
         if let Some(rect) = page_rect
             && rect != self.page_rect
@@ -601,6 +619,16 @@ impl Browser {
             self.return_focus();
         }
         self.update_title();
+    }
+
+    /// How long to wait after a drawing before the next one.
+    fn pause(&self) -> Duration {
+        // A dragged tab has to keep up with the pointer, on fast screens too.
+        if self.editing.dragging() {
+            drag_pause(self.screen_frame, self.drawing)
+        } else {
+            FRAME
+        }
     }
 
     /// Gives the keyboard to the page, so that keys like Space work, unless someone is typing here.
@@ -1310,6 +1338,25 @@ fn set_shortcut_icon(icon: AppIcon) {
     }
 }
 
+fn screen_frame(window: &Window) -> Duration {
+    let rate = window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz());
+    match rate {
+        Some(rate) if rate > 0 => Duration::from_secs_f64(1000.0 / f64::from(rate)),
+        _ => FRAME,
+    }
+}
+
+/// Draws once for every picture of the screen, but never keeps a processor core busier than half the
+/// time. Slower PCs get fewer drawings instead.
+fn drag_pause(screen_frame: Duration, drawing: Duration) -> Duration {
+    screen_frame
+        .saturating_sub(drawing)
+        .max(drawing)
+        .max(SHORTEST_FRAME)
+}
+
 fn window_theme(theme: Theme) -> winit::window::Theme {
     match theme {
         Theme::Dark => winit::window::Theme::Dark,
@@ -1331,5 +1378,20 @@ fn to_pixels(rect: egui::Rect, scale: f32) -> PageRect {
         y: top,
         width: ((rect.right() * scale).round() as i32 - left).max(1),
         height: ((rect.bottom() * scale).round() as i32 - top).max(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_tab_follows_the_screen() {
+        let ms = |ms: f64| Duration::from_secs_f64(ms / 1000.0);
+        // 240 and 60 pictures a second.
+        assert_eq!(drag_pause(ms(4.2), ms(1.0)), ms(4.2) - ms(1.0));
+        assert_eq!(drag_pause(ms(16.6), ms(1.0)), ms(16.6) - ms(1.0));
+        assert_eq!(drag_pause(ms(4.2), ms(9.0)), ms(9.0), "a slow PC");
+        assert_eq!(drag_pause(ms(1.0), ms(0.5)), SHORTEST_FRAME);
     }
 }
