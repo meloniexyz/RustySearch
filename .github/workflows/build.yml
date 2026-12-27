@@ -27,6 +27,9 @@ jobs:
       - name: Use the window without a title bar
         shell: pwsh
         run: ./scripts/try-window.ps1 -Program target/release/rustysearch.exe -Output try/window
+      - name: Open without a white flash
+        shell: pwsh
+        run: ./scripts/try-opening.ps1 -Program target/release/rustysearch.exe -Output try/opening
       - name: Block ads on YouTube
         shell: pwsh
         run: |

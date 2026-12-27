@@ -74,6 +74,7 @@ const SCRIPTS: &str = concat!(include_str!("youtube.js"), include_str!("links.js
 
 /// What `links.js` sends, and for how long that holds for the next new tab.
 const BACKGROUND_CLICK: &str = "rustysearch:background";
+const DRAWING: &str = "rustysearch:drawing";
 const CLICK_TIME: Duration = Duration::from_secs(2);
 
 /// Larger site icons are not worth their memory.
@@ -1042,12 +1043,16 @@ impl Inner {
             let inner = self.clone();
             let controller = page.controller.clone();
             webview.add_NavigationCompleted(
-                &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-                    // Not every file that opens in a tab gives the event above.
-                    report(
-                        "lighten the page",
-                        set_background(&controller, 255, 255, 255),
-                    );
+                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                    // Not every file that opens in a tab gives the event above. The page that tells of
+                    // an error comes after this one, and is dark by itself.
+                    if args.is_some_and(|args| flag(|value| args.IsSuccess(value)).unwrap_or(true))
+                    {
+                        report(
+                            "lighten the page",
+                            set_background(&controller, 255, 255, 255),
+                        );
+                    }
                     inner.send(Event::Loading(tab, false));
                     Ok(())
                 })),
@@ -1100,14 +1105,21 @@ impl Inner {
             )?;
 
             let inner = self.clone();
+            let controller = page.controller.clone();
             webview.add_WebMessageReceived(
                 &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                     // Pages can send messages of their own, which are not always text.
-                    if let Some(args) = args
-                        && text(|value| args.TryGetWebMessageAsString(value))
-                            .is_ok_and(|message| message == BACKGROUND_CLICK)
-                    {
-                        inner.background_click.set(Some(Instant::now()));
+                    let message =
+                        args.map(|args| text(|value| args.TryGetWebMessageAsString(value)));
+                    match message {
+                        Some(Ok(message)) if message == BACKGROUND_CLICK => {
+                            inner.background_click.set(Some(Instant::now()));
+                        }
+                        Some(Ok(message)) if message == DRAWING => report(
+                            "lighten the page",
+                            set_background(&controller, 255, 255, 255),
+                        ),
+                        _ => {}
                     }
                     Ok(())
                 })),
