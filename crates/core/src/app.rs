@@ -876,6 +876,7 @@ impl BrowserWindow {
 
     /// Shows the window with its page.
     fn open(&mut self, shared: &mut Shared, place: Option<WindowPlace>) {
+        platform::cover_window(&self.window, place);
         // The first frame works out where the page goes, so it has to come before the page.
         self.draw(shared);
         self.show_active_page(shared);
@@ -1789,7 +1790,7 @@ impl BrowserWindow {
     }
 }
 
-/// Makes a window that is not shown yet, so that it never flashes white.
+/// Makes a window that is seen after its first frame, so that it never flashes white.
 fn create_window(event_loop: &ActiveEventLoop, settings: &Settings) -> Result<Rc<Window>, String> {
     let attributes = Window::default_attributes()
         .with_title("RustySearch")

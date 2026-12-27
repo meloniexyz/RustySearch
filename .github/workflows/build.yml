@@ -30,6 +30,9 @@ jobs:
       - name: Give tabs their own windows
         shell: pwsh
         run: ./scripts/try-tab-windows.ps1 -Program target/release/rustysearch.exe -Output try/tab-windows
+      - name: Open without a white flash
+        shell: pwsh
+        run: ./scripts/try-opening.ps1 -Program target/release/rustysearch.exe -Output try/opening
       - name: Block ads on YouTube
         shell: pwsh
         run: |
