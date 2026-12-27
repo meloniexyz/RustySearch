@@ -305,6 +305,7 @@ impl Browser {
         } = make(event_loop, window.clone(), app.waker.clone(), &store)?;
         engine.set_dark(settings.theme == Theme::Dark);
         engine.set_block_ads(settings.block_ads);
+        engine.set_reduce_motion(settings.low_end);
         engine.import_cookies(cookies::take(&store, app.kind));
 
         let context = egui::Context::default();
@@ -626,7 +627,12 @@ impl Browser {
     fn pause(&self) -> Duration {
         // A dragged tab has to keep up with the pointer, on fast screens too.
         if self.editing.dragging() {
-            drag_pause(self.screen_frame, self.drawing)
+            let frame = if self.settings.low_end {
+                self.screen_frame.max(FRAME)
+            } else {
+                self.screen_frame
+            };
+            drag_pause(frame, self.drawing)
         } else {
             FRAME
         }
@@ -1012,6 +1018,9 @@ impl Browser {
             || self.editing.welcome.is_some();
         let tab = self.tabs.active_mut();
         let page = (!covered && !tab.is_blank()).then_some(tab.id);
+        if page.is_some() {
+            tab.paused = false;
+        }
         if let Some(id) = page
             && !tab.awake
         {
@@ -1061,6 +1070,9 @@ impl Browser {
         }
         if settings.block_ads != self.settings.block_ads {
             self.engine.set_block_ads(settings.block_ads);
+        }
+        if settings.low_end != self.settings.low_end {
+            self.engine.set_reduce_motion(settings.low_end);
         }
         if settings.auto_update != self.settings.auto_update {
             self.update_check_at =
@@ -1139,6 +1151,12 @@ impl Browser {
                 }
                 self.tabs.touch(id);
             }
+            Event::Downloading(id, downloading) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.downloading = downloading;
+                }
+                self.tabs.touch(id);
+            }
             Event::Fullscreen(id, fullscreen) => {
                 if self.shown == Some(id) {
                     self.set_page_fullscreen(fullscreen);
@@ -1187,6 +1205,7 @@ impl Browser {
     fn put_down(&mut self, id: TabId) {
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.awake = false;
+            tab.downloading = false;
             tab.loading = false;
             tab.audio = false;
             tab.back = false;
@@ -1292,9 +1311,8 @@ impl Browser {
             self.act(Action::CheckForUpdates);
         }
 
-        let sleep_after = Duration::from_secs(u64::from(self.settings.sleep_after) * 60);
         let mut next_sleep = None;
-        if !sleep_after.is_zero() {
+        if let Some(sleep_after) = self.settings.sleep_delay() {
             for id in self.tabs.sleepy(now, sleep_after) {
                 self.engine.close(id);
                 self.put_down(id);
@@ -1302,12 +1320,20 @@ impl Browser {
             }
             next_sleep = self.tabs.next_sleep(sleep_after);
         }
+        let pause_after = self.settings.pause_delay();
+        for id in self.tabs.restless(now, pause_after) {
+            self.engine.pause(id);
+            if let Some(tab) = self.tabs.get_mut(id) {
+                tab.paused = true;
+            }
+        }
 
         [
             self.repaint_at,
             self.save_at,
             self.update_check_at,
             next_sleep,
+            self.tabs.next_pause(pause_after),
             self.leaving.as_ref().map(|leaving| leaving.deadline),
             // A little after the refresh is due, so that a pending redraw is not asked for twice.
             self.settings_open

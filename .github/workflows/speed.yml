@@ -47,13 +47,14 @@ jobs:
           Get-Process rustysearch, brave -ErrorAction SilentlyContinue | Stop-Process -Force
           $browsers = [ordered]@{
             'This version' = 'target/release/rustysearch.exe'
+            'This version, low-end mode' = 'target/release/rustysearch.exe'
             'Newest release' = "$env:LOCALAPPDATA\Programs\RustySearch\rustysearch.exe"
             Brave = $brave
           }
           if (${{ matrix.round }} -eq 2) {
             # The other way around, in case the machine gets slower or faster.
             $turned = [ordered]@{}
-            foreach ($name in @($browsers.Keys)[-1..-3]) { $turned[$name] = $browsers[$name] }
+            foreach ($name in @($browsers.Keys)[-1..-4]) { $turned[$name] = $browsers[$name] }
             $browsers = $turned
           }
           ./scripts/measure-speed.ps1 -Browsers $browsers -Output try

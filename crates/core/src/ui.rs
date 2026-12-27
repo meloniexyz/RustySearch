@@ -389,13 +389,18 @@ fn tab_strip(
 
     let first = pinned + editing.first_tab;
     let shown = first..first + visible;
+    let make_room = if view.settings.low_end {
+        0.0
+    } else {
+        MAKE_ROOM
+    };
     let mut places = Vec::with_capacity(pinned + visible);
     for (slot, tab) in order.iter().enumerate() {
         let mut place = slot as f32;
         if let Some((held, ..)) = held {
             place = ui
                 .ctx()
-                .animate_value_with_time(place_id(tab), place, MAKE_ROOM);
+                .animate_value_with_time(place_id(tab), place, make_room);
             if held.id == tab.id {
                 continue;
             }
@@ -1304,7 +1309,16 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                     );
                 });
 
-                card(ui, palette, "Memory", |ui| {
+                card(ui, palette, "Performance", |ui| {
+                    setting(
+                        ui,
+                        palette,
+                        "Low-end mode",
+                        "For weaker PCs. Background tabs sleep after 2 minutes at most, and tabs and pages leave out animations.",
+                        |ui| {
+                            ui.checkbox(&mut changed.low_end, "");
+                        },
+                    );
                     setting(
                         ui,
                         palette,
