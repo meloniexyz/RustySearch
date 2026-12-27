@@ -32,6 +32,9 @@ const TAB_WIDTH: std::ops::RangeInclusive<f32> = 64.0..=220.0;
 const WINDOW_BUTTON_WIDTH: f32 = 46.0;
 /// Always left free next to the tabs, to drag the window by.
 const DRAG_WIDTH: f32 = 48.0;
+/// The space above the tabs. It belongs to the tab below it, so that a click at the very top of the
+/// screen still reaches the tab.
+const ABOVE_TABS: f32 = 6.0;
 /// How long the other tabs take to make room for a dragged one, in seconds.
 const MAKE_ROOM: f32 = 0.1;
 /// Time between two steps when a tab is dragged past the end of a full strip, in seconds.
@@ -393,9 +396,12 @@ fn tab_strip(
 
     for (tab, x) in places {
         let width = if tab.pinned { pin_width } else { width };
-        let rect = Rect::from_min_max(pos2(x, strip.top() + 6.0), pos2(x + width, strip.bottom()));
+        let rect = Rect::from_min_max(
+            pos2(x, strip.top() + ABOVE_TABS),
+            pos2(x + width, strip.bottom()),
+        );
         let held = held.filter(|(held, ..)| held.id == tab.id);
-        controls.push(rect);
+        controls.push(up_to(strip.top(), rect));
         let lead = match tab {
             Tab { muted: true, .. } => Lead::Icon(Icon::Muted),
             Tab { audio: true, .. } => Lead::Icon(Icon::Sound),
@@ -464,11 +470,17 @@ fn tab_strip(
 
     let end = pins_end + visible as f32 * width;
     let button = Rect::from_min_size(pos2(end + 6.0, strip.top() + 8.0), new_tab);
-    controls.push(button);
-    if icon_button_at(ui, palette, button, Icon::Plus, "New tab", true).clicked() {
+    let area = up_to(strip.top(), button);
+    controls.push(area);
+    if icon_button_in(ui, palette, area, button, Icon::Plus, "New tab", true).clicked() {
         actions.push(Action::NewTab);
     }
     editing.strip_controls = controls;
+}
+
+/// The same rectangle, but starting at `top`.
+fn up_to(top: f32, rect: Rect) -> Rect {
+    rect.with_min_y(top)
 }
 
 fn place_id(tab: &Tab) -> Id {
@@ -658,15 +670,18 @@ fn item(
     remove: Option<&str>,
 ) -> RowResult {
     let selected = shape == Shape::Tab { selected: true };
-    let sense = match shape {
-        Shape::Row => Sense::click(),
-        Shape::Tab { .. } => Sense::click_and_drag(),
+    let (area, sense) = match shape {
+        Shape::Row => (rect, Sense::click()),
+        Shape::Tab { .. } => (
+            up_to(rect.top() - ABOVE_TABS, rect),
+            Sense::click_and_drag(),
+        ),
     };
-    let response = ui.interact(rect, ui.id().with("item"), sense);
+    let response = ui.interact(area, ui.id().with("item"), sense);
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, label));
 
     let dragging = ui.ctx().dragged_id().is_some();
-    let hovered = response.hovered() || !dragging && ui.rect_contains_pointer(rect);
+    let hovered = response.hovered() || !dragging && ui.rect_contains_pointer(area);
     let painter = ui.painter_at(rect);
     let corners = match shape {
         Shape::Row => CornerRadius::same(6),
@@ -791,12 +806,25 @@ fn icon_button_at(
     label: &str,
     enabled: bool,
 ) -> Response {
+    icon_button_in(ui, palette, rect, rect, icon, label, enabled)
+}
+
+/// A button that also takes clicks around it, in all of `area`.
+fn icon_button_in(
+    ui: &mut Ui,
+    palette: Palette,
+    area: Rect,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+) -> Response {
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let response = ui.interact(rect, ui.id().with(label), sense);
+    let response = ui.interact(area, ui.id().with(label), sense);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     if enabled && (response.hovered() || response.has_focus()) {
         ui.painter().rect_filled(rect, 6.0, palette.hover);
@@ -1621,6 +1649,28 @@ mod tests {
         strip.button(-40.0, false);
         assert_eq!(strip.order(), "2 1 3");
         assert_eq!(strip.tabs.active().url, "2");
+    }
+
+    #[test]
+    fn the_top_edge_belongs_to_the_tabs() {
+        let mut strip = Strip::new(3);
+        // The last tab ends at 668, and the button for a new one starts at 674.
+        for x in [300.0, 690.0] {
+            let at = pos2(x, 0.0);
+            let controls = &strip.editing.strip_controls;
+            assert!(controls.iter().any(|rect| rect.contains(at)));
+            strip.frame(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                strip.frame(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+        }
+        assert_eq!(strip.tabs.active().url, "2");
+        assert_eq!(strip.actions, [Action::NewTab]);
     }
 
     #[test]
