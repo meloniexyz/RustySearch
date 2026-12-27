@@ -35,7 +35,12 @@ function Wait-Until($What, $Seconds, [scriptblock]$Check) {
     Get-Content "$Output\log*.txt" | Out-Host
     throw "waited $Seconds seconds, but not: $What"
 }
-function Get-Browser($Name = 'rustysearch') { Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
+# Its title tells it from a helper window without one, which exists before the real window does.
+function Get-Browser($Name = 'rustysearch') { Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*RustySearch' } | Select-Object -First 1 }
+function Close-Browser {
+    $null = Wait-Until 'the window is there to be closed' 20 { Get-Browser }
+    $null = (Get-Browser).CloseMainWindow()
+}
 # RustySearch and the web engine's processes that belong to it.
 function Get-Running {
     Get-CimInstance Win32_Process | Where-Object {
@@ -73,7 +78,7 @@ try {
     $browser = Start-Browser 'damaged'
     Wait-Until 'A damaged download is refused' 60 { Select-String -Quiet 'the installer has digest' "$Output\log-damaged.txt" }
     if (Test-Path $ready) { throw 'the damaged download was kept' }
-    $null = $browser.CloseMainWindow()
+    Close-Browser
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close' }
     Start-Sleep 2
     if (Test-Installing) { throw 'the damaged download was started' }
@@ -85,7 +90,7 @@ try {
     Start-Sleep 1
     Save-Screen 'update-1-ready'
     Remove-Item $marker
-    $null = $browser.CloseMainWindow()
+    Close-Browser
     Wait-Until 'Everything ends when RustySearch closes' 20 { -not (Get-Running) }
     for ($second = 0; $second -lt 20; $second++) {
         if (Test-Installing) { throw 'closing RustySearch installed the update' }
@@ -99,7 +104,7 @@ try {
     $browser = Start-Browser 'off'
     Wait-Until 'RustySearch opens without updating' 20 { Get-Browser }
     if ((Test-Installing) -or -not (Test-Path $ready)) { throw 'the update was installed although updates are off' }
-    $null = $browser.CloseMainWindow()
+    Close-Browser
     if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close' }
     [IO.File]::WriteAllText("$env:RUSTYSEARCH_DATA\settings.json", '{"welcomed":true}')
 

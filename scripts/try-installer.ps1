@@ -27,7 +27,7 @@ function Wait-Until($What, $Seconds, [scriptblock]$Check) {
     throw "waited $Seconds seconds, but not: $What"
 }
 function Get-Window($Name) {
-    Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*RustySearch' } | Select-Object -First 1
 }
 function Assert-Exit($What, $Process) {
     if (-not $Process.WaitForExit(180000)) { Save-Screen 'failed'; throw "$What did not finish" }

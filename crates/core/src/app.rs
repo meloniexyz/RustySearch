@@ -110,6 +110,7 @@ pub fn run(kind: EngineKind, make: MakeParts) {
     let next = app.next;
     let install = app.install.take();
     drop(app);
+    platform::finish_shortcuts();
     instance.release();
     if let Some(installer) = install
         && let Err(error) = installer.start(true)

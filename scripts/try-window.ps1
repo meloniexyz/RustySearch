@@ -59,7 +59,7 @@ function Click($X, $Y) {
 $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log.txt"
 $null = $browser.Handle
 try {
-    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowHandle -eq 0; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
+    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowTitle -notlike '*RustySearch'; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
     $window = $browser.MainWindowHandle
     $null = [Win]::MoveWindow($window, 60, 60, 900, 600, $true)
     $null = [Win]::SetForegroundWindow($window)
@@ -142,7 +142,7 @@ try {
     # It comes back the way it was: maximised, with the same place to go back to.
     $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log2.txt"
     $null = $browser.Handle
-    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowHandle -eq 0; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
+    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowTitle -notlike '*RustySearch'; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
     $window = $browser.MainWindowHandle
     Start-Sleep 1
     Assert 'Maximised after opening again' ([Win]::IsZoomed($window)) $true

@@ -338,14 +338,22 @@ mod imp {
         window.set_taskbar_icon(load(32.0));
     }
 
+    /// Held while shortcuts are written.
+    static CHANGING_SHORTCUTS: Mutex<()> = Mutex::new(());
+
+    /// Waits until no shortcut is being written, and lets no more be. The program is about to end, which
+    /// could leave half a file behind.
+    pub fn finish_shortcuts() {
+        std::mem::forget(CHANGING_SHORTCUTS.lock());
+    }
+
     /// Gives every shortcut to `program` one of its icons, in the background.
     pub fn set_shortcut_icon(program: PathBuf, icon: u16) {
         // Someone who tries several icons quickly must end up with the last one.
         static WANTED: AtomicU16 = AtomicU16::new(0);
-        static BUSY: Mutex<()> = Mutex::new(());
         WANTED.store(icon, Ordering::SeqCst);
         thread::spawn(move || unsafe {
-            let _busy = BUSY.lock();
+            let _changing = CHANGING_SHORTCUTS.lock();
             let icon = WANTED.load(Ordering::SeqCst);
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
                 return;
@@ -863,6 +871,8 @@ mod imp {
     pub fn set_window_icon(_window: &winit::window::Window, _icon: u16) {}
 
     pub fn set_shortcut_icon(_program: PathBuf, _icon: u16) {}
+
+    pub fn finish_shortcuts() {}
 
     pub fn open_default_apps() {}
 
