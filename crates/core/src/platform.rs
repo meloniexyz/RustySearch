@@ -4,8 +4,19 @@ pub use imp::*;
 
 use crate::engine::PageRect;
 
-/// Window class, used to find a running RustySearch window.
-pub const WINDOW_CLASS: &str = "RustySearchWindow";
+/// Window class, used to find a running RustySearch window. The installer looks for it too.
+pub fn window_class() -> String {
+    instance_name("RustySearchWindow")
+}
+
+/// `RUSTYSEARCH_INSTANCE` gives a copy a name of its own. It can then run next to the usual one, which
+/// lets tests run on a PC where RustySearch is in use. It needs a `RUSTYSEARCH_DATA` of its own too.
+fn instance_name(name: &str) -> String {
+    match std::env::var("RUSTYSEARCH_INSTANCE") {
+        Ok(own) if !own.is_empty() => format!("{name}.{own}"),
+        _ => name.to_owned(),
+    }
+}
 
 /// The strip at the top of the window that stands in for a title bar, in physical pixels.
 #[derive(Default)]
@@ -29,16 +40,20 @@ mod imp {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::ptr;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU16, Ordering};
     use std::thread;
     use std::time::Duration;
 
     use super::{MenuItem, TitleBar};
     use crate::engine::Waker;
+    use crate::store::WindowPlace;
 
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, RECT, WAIT_ABANDONED,
         WAIT_OBJECT_0, WPARAM,
     };
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         RDW_NOINTERNALPAINT, RDW_VALIDATE, RedrawWindow, ScreenToClient,
@@ -74,20 +89,21 @@ mod imp {
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows::Win32::UI::Shell::{
         DefSubclassProc, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserPinned, IShellLinkW,
-        KF_FLAG_DEFAULT, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
-        SetWindowSubclass, ShellExecuteW, ShellLink,
+        KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW,
+        SHChangeNotify, SHGetKnownFolderPath, SetWindowSubclass, ShellExecuteW, ShellLink,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GWL_STYLE, GetCursorPos,
-        GetWindowLongPtrW, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsZoomed,
-        MB_ICONERROR, MB_OK, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW,
+        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic,
+        IsZoomed, MB_ICONERROR, MB_OK, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW,
         NCCALCSIZE_PARAMS, PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SMTO_ABORTIFHUNG,
-        SW_RESTORE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE,
-        WM_NCHITTEST, WS_THICKFRAME, WindowFromPoint,
+        SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
+        SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPLACEMENT, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE,
+        WM_NCHITTEST, WPF_RESTORETOMAXIMIZED, WS_THICKFRAME, WindowFromPoint,
     };
-    use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
+    use windows::core::{BOOL, GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
 
     /// Encrypts data so that only this Windows user can read it.
     pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -201,7 +217,8 @@ mod imp {
     /// Returns `None` if another copy is still running after `wait_ms`.
     pub fn claim_instance(wait_ms: u32) -> Option<InstanceGuard> {
         unsafe {
-            let mutex = CreateMutexW(None, false, w!("Local\\RustySearch.Instance")).ok()?;
+            let name = HSTRING::from(super::instance_name("Local\\RustySearch.Instance"));
+            let mutex = CreateMutexW(None, false, &name).ok()?;
             // Abandoned means the previous owner crashed, so the claim is ours.
             let state = WaitForSingleObject(mutex, wait_ms);
             if state == WAIT_OBJECT_0 || state == WAIT_ABANDONED {
@@ -230,7 +247,7 @@ mod imp {
 
     /// Brings the running copy to the front, and has it open `url`.
     pub fn show_running_instance(url: Option<&str>) {
-        let class = HSTRING::from(super::WINDOW_CLASS);
+        let class = HSTRING::from(super::window_class());
         // A copy that is only just starting has no window yet.
         for _ in 0..50 {
             if let Ok(window) = unsafe { FindWindowW(&class, PCWSTR::null()) } {
@@ -321,16 +338,36 @@ mod imp {
         window.set_taskbar_icon(load(32.0));
     }
 
+    /// Held while shortcuts are written.
+    static CHANGING_SHORTCUTS: Mutex<()> = Mutex::new(());
+
+    /// Waits until no shortcut is being written, and lets no more be. The program is about to end, which
+    /// could leave half a file behind.
+    pub fn finish_shortcuts() {
+        std::mem::forget(CHANGING_SHORTCUTS.lock());
+    }
+
     /// Gives every shortcut to `program` one of its icons, in the background.
     pub fn set_shortcut_icon(program: PathBuf, icon: u16) {
+        // Someone who tries several icons quickly must end up with the last one.
+        static WANTED: AtomicU16 = AtomicU16::new(0);
+        WANTED.store(icon, Ordering::SeqCst);
         thread::spawn(move || unsafe {
+            let _changing = CHANGING_SHORTCUTS.lock();
+            let icon = WANTED.load(Ordering::SeqCst);
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
                 return;
             }
+            let mut changed = false;
             for shortcut in shortcuts() {
-                if let Err(error) = change_shortcut(&shortcut, &program, icon) {
-                    log::error!("could not change {}: {error}", shortcut.display());
+                match change_shortcut(&shortcut, &program, icon) {
+                    Ok(new) => changed |= new,
+                    Err(error) => log::error!("could not change {}: {error}", shortcut.display()),
                 }
+            }
+            if changed {
+                // Has Windows load icons again instead of using the pictures it kept.
+                SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
             }
             CoUninitialize();
         });
@@ -365,12 +402,12 @@ mod imp {
         }
     }
 
-    /// Leaves shortcuts to other programs alone.
+    /// Leaves shortcuts to other programs alone. Returns whether this one had another icon.
     unsafe fn change_shortcut(
         shortcut: &Path,
         program: &Path,
         icon: u16,
-    ) -> windows::core::Result<()> {
+    ) -> windows::core::Result<bool> {
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             let file: IPersistFile = link.cast()?;
@@ -381,14 +418,14 @@ mod imp {
             link.GetPath(&mut buffer, ptr::null_mut(), 0)?;
             let target = text(&buffer);
             if !target.eq_ignore_ascii_case(&program.to_string_lossy()) {
-                return Ok(());
+                return Ok(false);
             }
             // Windows takes a number below zero as the number of a resource.
             let wanted = -i32::from(icon);
             let mut current = 0;
             link.GetIconLocation(&mut buffer, &mut current)?;
             if current == wanted && text(&buffer).eq_ignore_ascii_case(&target) {
-                return Ok(());
+                return Ok(false);
             }
             link.SetIconLocation(&HSTRING::from(target), wanted)?;
             file.Save(&path, true)?;
@@ -398,7 +435,7 @@ mod imp {
                 Some(path.as_ptr().cast()),
                 None,
             );
-            Ok(())
+            Ok(true)
         }
     }
 
@@ -518,6 +555,78 @@ mod imp {
                 let _ = SetWindowPos(window, None, 0, 0, 0, 0, keep | SWP_FRAMECHANGED);
             }
         }
+    }
+
+    /// Where the window is, or where it goes back to if it is maximised or minimised.
+    pub fn window_place(window: &winit::window::Window) -> Option<WindowPlace> {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetWindowPlacement(handle(window)?, &mut placement) }
+            .inspect_err(|error| log::error!("could not tell where the window is: {error}"))
+            .ok()?;
+        let area = placement.rcNormalPosition;
+        let show = placement.showCmd as i32;
+        Some(WindowPlace {
+            left: area.left,
+            top: area.top,
+            right: area.right,
+            bottom: area.bottom,
+            maximized: show == SW_SHOWMAXIMIZED.0
+                || show == SW_SHOWMINIMIZED.0 && placement.flags.contains(WPF_RESTORETOMAXIMIZED),
+        })
+    }
+
+    /// Moves a window that is not shown yet. Windows brings it back into view if its screen is gone.
+    pub fn place_window(window: &winit::window::Window, place: WindowPlace) {
+        let Some(handle) = handle(window) else {
+            return;
+        };
+        let placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            showCmd: SW_HIDE.0 as u32,
+            rcNormalPosition: RECT {
+                left: place.left,
+                top: place.top,
+                right: place.right,
+                bottom: place.bottom,
+            },
+            ..Default::default()
+        };
+        // Moving to a screen with another scale changes the size, so that takes a second time.
+        for _ in 0..2 {
+            if let Err(error) = unsafe { SetWindowPlacement(handle, &placement) } {
+                log::error!("could not put the window back: {error}");
+                return;
+            }
+        }
+        // winit shows a window to maximise it, and hides it again if it should not be seen yet. So it
+        // stays out of sight in another way, until [`uncover_window`].
+        if place.maximized && cloak(handle, true) {
+            window.set_visible(true);
+            window.set_maximized(true);
+        }
+    }
+
+    /// Shows the window, now that something is drawn in it.
+    pub fn uncover_window(window: &winit::window::Window, place: Option<WindowPlace>) {
+        window.set_visible(true);
+        if let Some(handle) = handle(window)
+            && place.is_some_and(|place| place.maximized)
+        {
+            window.set_maximized(true);
+            cloak(handle, false);
+        }
+    }
+
+    /// Keeps a window off the screen, although it counts as shown.
+    fn cloak(window: HWND, cloaked: bool) -> bool {
+        let value = BOOL::from(cloaked);
+        let size = size_of::<BOOL>() as u32;
+        unsafe { DwmSetWindowAttribute(window, DWMWA_CLOAK, (&raw const value).cast(), size) }
+            .inspect_err(|error| log::error!("could not cloak the window: {error}"))
+            .is_ok()
     }
 
     pub fn set_title_bar(title_bar: TitleBar) {
@@ -705,6 +814,17 @@ mod imp {
 
     use super::{MenuItem, TitleBar};
     use crate::engine::Waker;
+    use crate::store::WindowPlace;
+
+    pub fn window_place(_window: &winit::window::Window) -> Option<WindowPlace> {
+        None
+    }
+
+    pub fn place_window(_window: &winit::window::Window, _place: WindowPlace) {}
+
+    pub fn uncover_window(window: &winit::window::Window, _place: Option<WindowPlace>) {
+        window.set_visible(true);
+    }
 
     pub fn remove_title_bar(_window: &winit::window::Window) {}
 
@@ -751,6 +871,8 @@ mod imp {
     pub fn set_window_icon(_window: &winit::window::Window, _icon: u16) {}
 
     pub fn set_shortcut_icon(_program: PathBuf, _icon: u16) {}
+
+    pub fn finish_shortcuts() {}
 
     pub fn open_default_apps() {}
 

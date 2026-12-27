@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::app_icon::AppIcon;
 use crate::engine::EngineKind;
 use crate::history::History;
+use crate::zoom::Zoom;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -146,6 +147,17 @@ pub struct Session {
     pub active: usize,
 }
 
+/// Where the window was, in the coordinates that Windows uses for this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    /// The rest is then where it goes when it is restored.
+    pub maximized: bool,
+}
+
 /// The folder that holds everything RustySearch saves.
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -195,12 +207,28 @@ impl Store {
         self.write("history.json", history);
     }
 
+    pub fn zoom(&self) -> Zoom {
+        read(&self.path("zoom.json"))
+    }
+
+    pub fn save_zoom(&self, zoom: &Zoom) {
+        self.write("zoom.json", zoom);
+    }
+
     pub fn session(&self) -> Session {
         read(&self.path("session.json"))
     }
 
     pub fn save_session(&self, session: &Session) {
         self.write("session.json", session);
+    }
+
+    pub fn window(&self) -> Option<WindowPlace> {
+        read(&self.path("window.json"))
+    }
+
+    pub fn save_window(&self, place: WindowPlace) {
+        self.write("window.json", &place);
     }
 
     fn write<T: Serialize + ?Sized>(&self, name: &str, value: &T) {
@@ -278,6 +306,21 @@ mod tests {
         fs::write(store.path("settings.json"), r#"{"theme":"light"}"#).unwrap();
         assert_eq!(store.settings().theme, Theme::Light);
         assert!(store.settings().block_ads);
+    }
+
+    #[test]
+    fn the_window_goes_back_to_its_place() {
+        let store = temporary_store("window");
+        assert_eq!(store.window(), None);
+        let place = WindowPlace {
+            left: -1900,
+            top: 40,
+            right: -600,
+            bottom: 900,
+            maximized: true,
+        };
+        store.save_window(place);
+        assert_eq!(store.window(), Some(place));
     }
 
     #[test]

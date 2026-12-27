@@ -5,28 +5,29 @@
 //! run callbacks before they return.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rustysearch_core::{
-    Cookie, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, TabId, Waker,
+    Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, TabId, Waker,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionEnableCompletedHandler, ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
-    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
-    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
+    DocumentTitleChangedEventHandler, FaviconChangedEventHandler, FindStartCompletedHandler,
+    FocusChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
-    WindowCloseRequestedEventHandler, take_pwstr,
+    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::IStream;
@@ -36,8 +37,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_OEM_COMMA,
-    VK_RIGHT, VK_SHIFT, VK_TAB,
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_NUMPAD0,
+    VK_OEM_COMMA, VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -146,7 +147,14 @@ struct Inner {
     next_popup: Cell<u64>,
     events: RefCell<Vec<Event>>,
     imported: RefCell<Vec<Cookie>>,
+    /// Pages that start silent, or already are.
+    muted: RefCell<HashSet<TabId>>,
+    /// In percent. Kept here because a page may not exist yet.
+    zoom: RefCell<HashMap<TabId, u16>>,
     shown: Cell<Option<TabId>>,
+    /// Whether the keyboard belongs to the page. It may not exist yet, and the user can start to type
+    /// an address while WebView2 is still making it.
+    focus_wanted: Cell<bool>,
     rect: Cell<PageRect>,
     dark: Cell<bool>,
     block_ads: Cell<bool>,
@@ -177,7 +185,10 @@ impl WebView2 {
             next_popup: Cell::new(1),
             events: RefCell::default(),
             imported: RefCell::default(),
+            muted: RefCell::default(),
+            zoom: RefCell::default(),
             shown: Cell::new(None),
+            focus_wanted: Cell::new(false),
             rect: Cell::default(),
             dark: Cell::new(true),
             block_ads: Cell::new(true),
@@ -263,9 +274,17 @@ impl Engine for WebView2 {
     }
 
     fn set_muted(&mut self, tab: TabId, muted: bool) {
-        self.with_page(tab, "mute the page", |page| unsafe {
-            page.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted)
-        });
+        if muted {
+            self.0.muted.borrow_mut().insert(tab);
+        } else {
+            self.0.muted.borrow_mut().remove(&tab);
+        }
+        self.with_page(tab, "mute the page", |page| set_muted(page, muted));
+    }
+
+    fn set_zoom(&mut self, tab: TabId, percent: u16) {
+        self.0.zoom.borrow_mut().insert(tab, percent);
+        self.with_page(tab, "zoom the page", |page| set_zoom(page, percent));
     }
 
     fn find(&mut self) {
@@ -324,6 +343,7 @@ impl Engine for WebView2 {
     }
 
     fn focus_page(&mut self) {
+        self.0.focus_wanted.set(true);
         if let Some(tab) = self.0.shown.get() {
             self.with_page(tab, "focus the page", |page| unsafe {
                 page.controller
@@ -333,6 +353,7 @@ impl Engine for WebView2 {
     }
 
     fn focus_ui(&mut self) {
+        self.0.focus_wanted.set(false);
         unsafe {
             // Never pull focus away from another program. WebView2's find bar is a window of its own
             // that belongs to ours.
@@ -522,8 +543,23 @@ impl Inner {
 
         report("set the theme", self.apply_theme(&page));
         report("watch the windows of WebView2", self.watch_windows(&page));
+        // Otherwise the page is white until its site answers.
+        if self.dark.get() {
+            let [r, g, b, _] = DARK_BACKGROUND.to_array();
+            report(
+                "darken the empty page",
+                set_background(&page.controller, r, g, b),
+            );
+        }
         self.listen(tab, &page)?;
         self.apply_visibility(tab, &page);
+        if self.muted.borrow().contains(&tab) {
+            report("mute the page", set_muted(&page, true));
+        }
+        let zoom = self.zoom.borrow().get(&tab).copied();
+        if let Some(percent) = zoom {
+            report("zoom the page", set_zoom(&page, percent));
+        }
         // Sign-ins have to be in place before the first page loads.
         for cookie in self.imported.take() {
             report("carry a cookie over", add_cookie(&page.webview, &cookie));
@@ -608,7 +644,7 @@ impl Inner {
             },
             Start::Nothing => {}
         }
-        if self.shown.get() == Some(tab) {
+        if self.shown.get() == Some(tab) && self.focus_wanted.get() {
             unsafe {
                 page.controller
                     .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?
@@ -870,6 +906,8 @@ impl Inner {
     }
 
     fn close(&self, tab: TabId) {
+        self.muted.borrow_mut().remove(&tab);
+        self.zoom.borrow_mut().remove(&tab);
         let page = self.pages.borrow_mut().remove(&tab);
         match page {
             Some(Page::Open(page)) => report("close the page", unsafe { page.controller.Close() }),
@@ -968,9 +1006,23 @@ impl Inner {
                 })),
                 &mut token,
             )?;
+            // Pages without a background of their own expect white, or their text is hard to read.
+            let controller = page.controller.clone();
+            webview.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                    set_background(&controller, 255, 255, 255)
+                })),
+                &mut token,
+            )?;
             let inner = self.clone();
+            let controller = page.controller.clone();
             webview.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                    // Not every file that opens in a tab gives the event above.
+                    report(
+                        "lighten the page",
+                        set_background(&controller, 255, 255, 255),
+                    );
                     inner.send(Event::Loading(tab, false));
                     Ok(())
                 })),
@@ -1075,6 +1127,22 @@ impl Inner {
                         args.SetHandled(true)?;
                         log::debug!("{shortcut:?} in tab {tab}");
                         inner.send(Event::Shortcut(shortcut));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            // Only the user causes this: the wheel, a touchpad, or the keys for plus and minus.
+            let inner = self.clone();
+            page.controller.add_ZoomFactorChanged(
+                &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                    if let Some(controller) = controller {
+                        let mut factor = 1.0;
+                        controller.ZoomFactor(&mut factor)?;
+                        let percent = (factor * 100.0).round() as u16;
+                        log::debug!("the user zooms tab {tab} to {percent}%");
+                        inner.send(Event::Zoom(tab, percent));
                     }
                     Ok(())
                 })),
@@ -1264,6 +1332,7 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
         VK_LEFT => "Left".to_owned(),
         VK_RIGHT => "Right".to_owned(),
         VK_OEM_COMMA => ",".to_owned(),
+        VK_NUMPAD0 => "0".to_owned(),
         // Letters and digits have the same codes as in ASCII.
         VIRTUAL_KEY(code @ (0x30..=0x39 | 0x41..=0x5a)) => char::from(code as u8).to_string(),
         _ => return Ok(None),
@@ -1275,6 +1344,34 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
         held(VK_SHIFT),
         held(VK_MENU),
     ))
+}
+
+fn set_muted(page: &OpenPage, muted: bool) -> Result<()> {
+    unsafe { page.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted) }
+}
+
+/// WebView2 goes back to this size whenever a page loads.
+fn set_zoom(page: &OpenPage, percent: u16) -> Result<()> {
+    unsafe { page.controller.SetZoomFactor(f64::from(percent) / 100.0) }
+}
+
+fn set_background(
+    controller: &ICoreWebView2Controller,
+    red: u8,
+    green: u8,
+    blue: u8,
+) -> Result<()> {
+    let color = COREWEBVIEW2_COLOR {
+        A: 255,
+        R: red,
+        G: green,
+        B: blue,
+    };
+    unsafe {
+        controller
+            .cast::<ICoreWebView2Controller2>()?
+            .SetDefaultBackgroundColor(color)
+    }
 }
 
 fn cookie_manager(webview: &ICoreWebView2) -> Result<ICoreWebView2CookieManager> {

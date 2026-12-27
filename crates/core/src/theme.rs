@@ -38,7 +38,7 @@ impl Palette {
         };
         match theme {
             Theme::Dark => Self {
-                background: rgb(12, 12, 12),
+                background: DARK_BACKGROUND,
                 strip: rgb(24, 24, 24),
                 surface: rgb(24, 24, 24),
                 hover: rgb(34, 34, 34),
@@ -63,7 +63,12 @@ impl Palette {
     }
 }
 
+/// Behind everything in the dark theme. Engines show it where a page is yet to come.
+pub const DARK_BACKGROUND: Color32 = Color32::from_rgb(12, 12, 12);
+
 pub fn apply(ctx: &egui::Context, theme: Theme, accent: Accent) {
+    // Ctrl with plus and minus is for the page, not for our own buttons.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
     let palette = Palette::of(theme, accent);
     let mut visuals = match theme {
         Theme::Dark => Visuals::dark(),
@@ -89,6 +94,8 @@ pub fn apply(ctx: &egui::Context, theme: Theme, accent: Accent) {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0_f32, palette.border);
+        // The ticks in checkboxes.
+        state.fg_stroke = Stroke::new(1.8_f32, palette.text);
         state.corner_radius = CornerRadius::same(6);
         state.expansion = 0.0;
     }

@@ -24,6 +24,9 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w, ref Point p);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w, out Rect r);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, int message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string name, string title);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, int message, IntPtr a, IntPtr b);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr w);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int how);
@@ -59,7 +62,7 @@ function Click($X, $Y) {
 $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log.txt"
 $null = $browser.Handle
 try {
-    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowHandle -eq 0; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
+    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowTitle -notlike '*RustySearch'; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
     $window = $browser.MainWindowHandle
     $null = [Win]::MoveWindow($window, 60, 60, 900, 600, $true)
     $null = [Win]::SetForegroundWindow($window)
@@ -138,9 +141,42 @@ try {
     # Which tab is active is only saved with the next change to the tabs, or on closing.
     $session = Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json
     Assert 'The active tab' $session.active 1
+
+    # It comes back the way it was: maximised, with the same place to go back to.
+    $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log2.txt"
+    $null = $browser.Handle
+    for ($attempt = 0; $attempt -lt 60 -and $browser.MainWindowTitle -notlike '*RustySearch'; $attempt++) { Start-Sleep -Milliseconds 250; $browser.Refresh() }
+    $window = $browser.MainWindowHandle
+    Start-Sleep 1
+    Assert 'Maximised after opening again' ([Win]::IsZoomed($window)) $true
+    Save-Screen 'opened-again'
+    $null = [Win]::ShowWindow($window, 9)
+    Start-Sleep 1
+    $again = New-Object Win+Rect; $null = [Win]::GetWindowRect($window, [ref]$again)
+    foreach ($side in 'Left', 'Top', 'Right', 'Bottom') { Assert "$side of the window" $again.$side $outer.$side }
+    $null = $browser.CloseMainWindow()
+    if (-not $browser.WaitForExit(10000)) { throw 'RustySearch did not close the second time' }
+
+    # Closing it the moment it shows, while the web engine still starts, has to end it as well.
+    for ($round = 1; $round -le 20; $round++) {
+        $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log3.txt"
+        $null = $browser.Handle
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($watch.Elapsed.TotalSeconds -gt 20) { throw "no window in round $round" }
+            Start-Sleep -Milliseconds 5
+            $window = [Win]::FindWindow('RustySearchWindow', [NullString]::Value)
+        } until ($window -ne [IntPtr]::Zero -and [Win]::IsWindowVisible($window))
+        # A little later each time, to meet different moments of the start.
+        Start-Sleep -Milliseconds (15 * ($round - 1))
+        $null = [Win]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        if (-not $browser.WaitForExit(10000)) { Save-Screen 'stuck'; throw "RustySearch did not end in round $round" }
+        if ($browser.ExitCode -ne 0) { throw "RustySearch ended with $($browser.ExitCode) in round $round" }
+    }
+    'It ended all 20 times it was closed right after opening'
 }
 finally {
     if (-not $browser.HasExited) { $browser.Kill() }
-    Get-Content "$Output\log.txt"
+    Get-Content "$Output\log.txt", "$Output\log2.txt", "$Output\log3.txt" -ErrorAction SilentlyContinue
     Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
 }

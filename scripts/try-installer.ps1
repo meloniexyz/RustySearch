@@ -27,7 +27,7 @@ function Wait-Until($What, $Seconds, [scriptblock]$Check) {
     throw "waited $Seconds seconds, but not: $What"
 }
 function Get-Window($Name) {
-    Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*RustySearch' } | Select-Object -First 1
 }
 function Assert-Exit($What, $Process) {
     if (-not $Process.WaitForExit(180000)) { Save-Screen 'failed'; throw "$What did not finish" }
@@ -59,6 +59,12 @@ $page = Get-ItemPropertyValue "HKCU:\$known\URLAssociations" https
 $command = Get-ItemPropertyValue "HKCU:\Software\Classes\$page\shell\open\command" '(default)'
 if ($command -ne "`"$app\rustysearch.exe`" `"%1`"") { throw "links would open with $command" }
 
+# The usual icon is named as well, or Windows would go on showing the one of an older version.
+function Get-LinkIcon($Link) { (New-Object -ComObject WScript.Shell).CreateShortcut($Link).IconLocation }
+foreach ($link in $links) {
+    Wait-Until "$link has the usual icon" 10 { (Get-LinkIcon $link) -eq "$app\rustysearch.exe,-1" }
+}
+
 # An update closes the running copy by itself.
 $setup = Start-Process $Installer -PassThru -ArgumentList '/VERYSILENT', "/LOG=`"$Output\update.txt`""
 $null = $setup.Handle
@@ -70,7 +76,6 @@ if (Get-Window rustysearch) { throw 'the update left the old copy running' }
 $pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
 New-Item -ItemType Directory -Force $pins | Out-Null
 Copy-Item $links[0] "$pins\RustySearch.lnk"
-function Get-LinkIcon($Link) { (New-Object -ComObject WScript.Shell).CreateShortcut($Link).IconLocation }
 [IO.File]::WriteAllText("$env:RUSTYSEARCH_DATA\settings.json", '{"default_engine":"servo","welcomed":true,"app_icon":"night-dunes"}')
 Start-Process "$app\rustysearch.exe"
 Wait-Until 'Servo starts' 60 { Get-Window rustysearch-servo }

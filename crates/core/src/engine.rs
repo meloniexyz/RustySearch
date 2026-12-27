@@ -71,6 +71,9 @@ pub enum Shortcut {
     ToggleBookmark,
     ToggleBookmarks,
     ToggleFullscreen,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
     Settings,
 }
 
@@ -94,6 +97,10 @@ impl Shortcut {
             ("Left", false, false, true) => Self::Back,
             ("Right", false, false, true) => Self::Forward,
             ("F11", false, false, false) => Self::ToggleFullscreen,
+            // On many keyboards, plus shares a key with the equals sign and needs Shift.
+            ("+" | "=", true, _, false) => Self::ZoomIn,
+            ("-", true, false, false) => Self::ZoomOut,
+            ("0", true, false, false) => Self::ResetZoom,
             ("9", true, false, false) => Self::SelectTab(usize::MAX),
             (digit, true, false, false) => {
                 let number: usize = digit.parse().ok()?;
@@ -122,6 +129,8 @@ pub enum Event {
     },
     Audio(TabId, bool),
     Fullscreen(TabId, bool),
+    /// The user made the page larger or smaller by a way that belongs to the engine, in percent.
+    Zoom(TabId, u16),
     /// A page wants a new tab. Answer with [`Engine::open_popup`] and the same token.
     Popup {
         token: u64,
@@ -155,6 +164,8 @@ pub trait Engine {
     fn reload(&mut self, tab: TabId);
     fn stop(&mut self, tab: TabId);
     fn set_muted(&mut self, _tab: TabId, _muted: bool) {}
+    /// Shows a page larger or smaller, in percent. Holds until the next call, on other sites too.
+    fn set_zoom(&mut self, tab: TabId, percent: u16);
     /// Opens the engine's own bar for finding text in the shown page.
     fn find(&mut self) {}
     /// Opens the engine's own list of downloads over the shown page.

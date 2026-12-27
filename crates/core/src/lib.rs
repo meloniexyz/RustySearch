@@ -19,7 +19,9 @@ mod theme;
 mod ui;
 mod update;
 mod welcome;
+mod zoom;
 
 pub use app::run;
 pub use cookies::{Cookie, SameSite};
 pub use engine::{Engine, EngineKind, Event, PageRect, Painter, Parts, Shortcut, TabId, Waker};
+pub use theme::DARK_BACKGROUND;

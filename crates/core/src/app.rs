@@ -24,11 +24,15 @@ use crate::theme::{self, Palette};
 use crate::ui::{self, Action, Editing, View};
 use crate::update::{self, Installer, Status, Updater};
 use crate::welcome::Welcome;
+use crate::zoom::{self, Zoom};
 use crate::{import, omnibox, platform};
 
 const SAVE_DELAY: Duration = Duration::from_secs(3);
 const COOKIE_EXPORT_LIMIT: Duration = Duration::from_secs(5);
+/// Between two drawings of the window. Plenty for hovering and typing, and it saves work.
 const FRAME: Duration = Duration::from_millis(16);
+/// The least time between two drawings, however fast the screen is.
+const SHORTEST_FRAME: Duration = Duration::from_millis(2);
 const MEMORY_REFRESH: Duration = Duration::from_secs(2);
 /// When to look for updates: soon, but not while the first pages load, and then now and again.
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(30);
@@ -106,6 +110,7 @@ pub fn run(kind: EngineKind, make: MakeParts) {
     let next = app.next;
     let install = app.install.take();
     drop(app);
+    platform::finish_shortcuts();
     instance.release();
     if let Some(installer) = install
         && let Err(error) = installer.start(true)
@@ -216,6 +221,7 @@ struct Browser {
     settings: Settings,
     bookmarks: Vec<Bookmark>,
     history: History,
+    zoom: Zoom,
     favicons: Favicons,
     tabs: Tabs,
     editing: Editing,
@@ -243,10 +249,17 @@ struct Browser {
     cursor: PhysicalPosition<f64>,
     /// A mouse button went down on the interface, which then gets the mouse until it is let go.
     interface_pressed: bool,
+    /// The user clicked the interface or left a text field, so the page may need the keyboard back.
+    focus_return: bool,
     page_rect: PageRect,
     shown: Option<TabId>,
 
     drawn_at: Instant,
+    /// How long that took.
+    drawing: Duration,
+    /// How long the screen shows one picture. Read again whenever the interface is pressed, as the
+    /// window can be on another screen by then.
+    screen_frame: Duration,
     repaint_at: Option<Instant>,
     save_at: Option<Instant>,
     memory: Option<u64>,
@@ -267,7 +280,7 @@ impl Browser {
         #[cfg(windows)]
         let attributes = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attributes.with_class_name(platform::WINDOW_CLASS)
+            attributes.with_class_name(platform::window_class())
         };
         let window = Rc::new(
             event_loop
@@ -276,11 +289,14 @@ impl Browser {
         );
 
         platform::remove_title_bar(&window);
-        platform::set_window_icon(&window, settings.app_icon.resource());
-        // An update makes the shortcuts anew, with the usual icon.
-        if settings.app_icon != AppIcon::default() {
-            set_shortcut_icon(settings.app_icon);
+        let place = store.window();
+        if let Some(place) = place {
+            platform::place_window(&window, place);
         }
+        platform::set_window_icon(&window, settings.app_icon.resource());
+        // An update makes the shortcuts anew, without an icon of their own. Windows then goes on showing
+        // the picture it once kept for the program, which can be one of an older version.
+        set_shortcut_icon(settings.app_icon);
         platform::listen_for_links(app.waker.clone());
 
         let Parts {
@@ -341,6 +357,7 @@ impl Browser {
             kind: app.kind,
             bookmarks: store.bookmarks(),
             history: store.history(),
+            zoom: store.zoom(),
             favicons: Favicons::new(store.path("icons")),
             store,
             settings,
@@ -363,9 +380,12 @@ impl Browser {
             modifiers: ModifiersState::empty(),
             cursor: PhysicalPosition::default(),
             interface_pressed: false,
+            focus_return: false,
             page_rect: PageRect::default(),
             shown: None,
             drawn_at: Instant::now(),
+            drawing: Duration::ZERO,
+            screen_frame: FRAME,
             repaint_at: None,
             save_at: None,
             memory: None,
@@ -384,7 +404,7 @@ impl Browser {
         if browser.tabs.active().is_blank() {
             browser.editing.focus_address();
         }
-        browser.window.set_visible(true);
+        platform::uncover_window(&browser.window, place);
         browser.visible = true;
         browser.window.request_redraw();
         Ok(browser)
@@ -406,9 +426,6 @@ impl Browser {
                 if minimized != self.minimized {
                     self.minimized = minimized;
                     self.show_active_page();
-                    if !minimized && self.shown.is_some() {
-                        self.engine.focus_page();
-                    }
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -422,6 +439,8 @@ impl Browser {
                     self.engine.exit_fullscreen();
                     return;
                 }
+                // egui takes the focus from a text field in the next frame.
+                self.focus_return |= key.logical_key == Key::Named(NamedKey::Escape);
             }
             _ => {}
         }
@@ -430,7 +449,11 @@ impl Browser {
             && !self.interface_pressed
             && contains(self.page_rect, self.cursor);
         if let WindowEvent::MouseInput { state, .. } = event {
+            self.focus_return |= self.interface_pressed && state == ElementState::Released;
             self.interface_pressed = state == ElementState::Pressed && !over_page;
+            if self.interface_pressed {
+                self.screen_frame = screen_frame(&self.window);
+            }
         }
         if self.engine.window_event(&event, over_page) {
             return;
@@ -459,7 +482,7 @@ impl Browser {
         {
             // A mouse can report a thousand moves a second. The screen shows far fewer.
             if let WindowEvent::CursorMoved { .. } = event {
-                let soon = self.drawn_at + FRAME;
+                let soon = self.drawn_at + self.pause();
                 self.repaint_at = Some(self.repaint_at.map_or(soon, |time| time.min(soon)));
             } else {
                 self.window.request_redraw();
@@ -492,7 +515,8 @@ impl Browser {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        if self.settings_open && self.memory_at <= Instant::now() {
+        let started = Instant::now();
+        if self.settings_open && self.memory_at <= started {
             self.memory = platform::memory_usage();
             self.memory_at = Instant::now() + MEMORY_REFRESH;
         }
@@ -506,6 +530,7 @@ impl Browser {
             tabs: &self.tabs,
             bookmarks: &self.bookmarks,
             history: &self.history,
+            zoom: self.zoom.get(&self.tabs.active().url),
             favicons: &self.favicons,
             settings_open: self.settings_open,
             fullscreen: self.page_fullscreen,
@@ -565,8 +590,12 @@ impl Browser {
             .get(&ViewportId::ROOT)
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
         self.drawn_at = Instant::now();
+        self.drawing = self.drawn_at - started;
+        if self.editing.dragging() {
+            log::debug!("drew the dragged tab in {:?}", self.drawing);
+        }
         // Animations ask for the next frame at once, which would keep a processor core busy.
-        self.repaint_at = self.drawn_at.checked_add(delay.max(FRAME));
+        self.repaint_at = self.drawn_at.checked_add(delay.max(self.pause()));
 
         if let Some(rect) = page_rect
             && rect != self.page_rect
@@ -586,7 +615,33 @@ impl Browser {
         for action in actions {
             self.act(action);
         }
+        // A menu that is about to open comes first.
+        if self.tab_menu.is_none() && std::mem::take(&mut self.focus_return) {
+            self.return_focus();
+        }
         self.update_title();
+    }
+
+    /// How long to wait after a drawing before the next one.
+    fn pause(&self) -> Duration {
+        // A dragged tab has to keep up with the pointer, on fast screens too.
+        if self.editing.dragging() {
+            drag_pause(self.screen_frame, self.drawing)
+        } else {
+            FRAME
+        }
+    }
+
+    /// Gives the keyboard to the page, so that keys like Space work, unless someone is typing here.
+    fn return_focus(&mut self) {
+        let typing = self.editing.wants_focus()
+            || self
+                .egui_state
+                .egui_ctx()
+                .memory(|memory| memory.focused().is_some());
+        if self.shown.is_some() && !typing {
+            self.engine.focus_page();
+        }
     }
 
     fn act(&mut self, action: Action) {
@@ -600,10 +655,7 @@ impl Browser {
                 self.settings_open = false;
                 self.tabs.select(id);
                 self.show_active_page();
-                // Keys like Space and Ctrl+F are meant for the page from now on.
-                if self.shown.is_some() {
-                    self.engine.focus_page();
-                }
+                self.return_focus();
             }
             Action::ToggleMute(id) => {
                 if let Some(tab) = self.tabs.get_mut(id) {
@@ -635,6 +687,7 @@ impl Browser {
                 }
             }
             Action::Stop => self.engine.stop(active),
+            Action::ResetZoom => self.set_zoom(active, zoom::USUAL),
             Action::ToggleBookmark => self.toggle_bookmark(),
             Action::RemoveBookmark(url) => {
                 self.bookmarks.retain(|bookmark| bookmark.url != url);
@@ -668,7 +721,9 @@ impl Browser {
                     self.leave(Some(self.settings.default_engine));
                 } else {
                     self.show_active_page();
-                    self.editing.focus_address();
+                    if self.tabs.active().is_blank() {
+                        self.editing.focus_address();
+                    }
                 }
             }
             Action::Minimize => self.window.set_minimized(true),
@@ -714,7 +769,7 @@ impl Browser {
             entry(if pinned { "Unpin" } else { "Pin" }, !url.is_empty()),
             entry(
                 if muted { "Unmute" } else { "Mute" },
-                awake && self.kind.can_mute(),
+                (awake || muted) && self.kind.can_mute(),
             ),
             SEPARATOR,
             entry("Close", true),
@@ -746,6 +801,7 @@ impl Browser {
             Some(9) => self.run_shortcut(Shortcut::ReopenTab),
             _ => {}
         }
+        self.return_focus();
     }
 
     /// Closes the tabs at the chosen places. `keep` is not one of them, and comes to the front if
@@ -880,6 +936,11 @@ impl Browser {
                 let fullscreen = self.window.fullscreen().is_none();
                 self.set_window_fullscreen(fullscreen);
             }
+            Shortcut::ZoomIn | Shortcut::ZoomOut => {
+                let percent = self.zoom.get(&self.tabs.active().url);
+                self.set_zoom(active, zoom::step(percent, shortcut == Shortcut::ZoomIn));
+            }
+            Shortcut::ResetZoom => self.set_zoom(active, zoom::USUAL),
             Shortcut::Settings => self.act(Action::ShowSettings(!self.settings_open)),
         }
         self.window.request_redraw();
@@ -912,6 +973,23 @@ impl Browser {
         self.save_soon();
     }
 
+    /// Shows the site of a tab larger or smaller, in every tab and from now on.
+    fn set_zoom(&mut self, id: TabId, percent: u16) {
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        let Some(site) = zoom::site(&tab.url) else {
+            return;
+        };
+        self.zoom.set(&tab.url, percent);
+        for tab in self.tabs.iter().filter(|tab| tab.awake) {
+            if zoom::site(&tab.url).as_ref() == Some(&site) {
+                self.engine.set_zoom(tab.id, percent);
+            }
+        }
+        self.save_soon();
+    }
+
     /// Takes the active tab to an address.
     fn go(&mut self, url: String) {
         self.settings_open = false;
@@ -940,10 +1018,18 @@ impl Browser {
             tab.awake = true;
             tab.crashed = false;
             self.engine.open(id, &tab.url);
+            self.engine.set_zoom(id, self.zoom.get(&tab.url));
+            if tab.muted {
+                self.engine.set_muted(id, true);
+            }
         }
         if page != self.shown {
             self.shown = page;
             self.engine.show(page);
+            // Keys like Space and Ctrl+F are meant for the new page from now on.
+            if page.is_some() {
+                self.engine.focus_page();
+            }
         }
         self.window.request_redraw();
     }
@@ -1026,6 +1112,7 @@ impl Browser {
                     if self.settings.history {
                         self.history.visit(&url);
                     }
+                    self.engine.set_zoom(id, self.zoom.get(&url));
                     tab.url = url;
                 }
                 self.save_soon();
@@ -1057,6 +1144,7 @@ impl Browser {
                     self.set_page_fullscreen(fullscreen);
                 }
             }
+            Event::Zoom(id, percent) => self.set_zoom(id, percent),
             Event::Popup { token, background } => {
                 // Only the page in front can be clicked, so the new tab came from there.
                 let opener = self.tabs.active().id;
@@ -1101,7 +1189,6 @@ impl Browser {
             tab.awake = false;
             tab.loading = false;
             tab.audio = false;
-            tab.muted = false;
             tab.back = false;
             tab.forward = false;
         }
@@ -1133,6 +1220,7 @@ impl Browser {
             ready: !export,
         });
         self.set_page_fullscreen(false);
+        self.set_window_fullscreen(false);
         self.save_now();
         self.tidy_favicons();
         if switch_to.is_some() {
@@ -1169,6 +1257,12 @@ impl Browser {
         self.save_at = None;
         self.store.save_session(&self.tabs.session());
         self.store.save_history(&self.history);
+        self.store.save_zoom(&self.zoom);
+        if self.window.fullscreen().is_none()
+            && let Some(place) = platform::window_place(&self.window)
+        {
+            self.store.save_window(place);
+        }
     }
 
     /// Runs whatever is due, and returns when to wake up next. `None` means only for events.
@@ -1245,6 +1339,25 @@ fn set_shortcut_icon(icon: AppIcon) {
     }
 }
 
+fn screen_frame(window: &Window) -> Duration {
+    let rate = window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz());
+    match rate {
+        Some(rate) if rate > 0 => Duration::from_secs_f64(1000.0 / f64::from(rate)),
+        _ => FRAME,
+    }
+}
+
+/// Draws once for every picture of the screen, but never keeps a processor core busier than half the
+/// time. Slower PCs get fewer drawings instead.
+fn drag_pause(screen_frame: Duration, drawing: Duration) -> Duration {
+    screen_frame
+        .saturating_sub(drawing)
+        .max(drawing)
+        .max(SHORTEST_FRAME)
+}
+
 fn window_theme(theme: Theme) -> winit::window::Theme {
     match theme {
         Theme::Dark => winit::window::Theme::Dark,
@@ -1266,5 +1379,20 @@ fn to_pixels(rect: egui::Rect, scale: f32) -> PageRect {
         y: top,
         width: ((rect.right() * scale).round() as i32 - left).max(1),
         height: ((rect.bottom() * scale).round() as i32 - top).max(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_tab_follows_the_screen() {
+        let ms = |ms: f64| Duration::from_secs_f64(ms / 1000.0);
+        // 240 and 60 pictures a second.
+        assert_eq!(drag_pause(ms(4.2), ms(1.0)), ms(4.2) - ms(1.0));
+        assert_eq!(drag_pause(ms(16.6), ms(1.0)), ms(16.6) - ms(1.0));
+        assert_eq!(drag_pause(ms(4.2), ms(9.0)), ms(9.0), "a slow PC");
+        assert_eq!(drag_pause(ms(1.0), ms(0.5)), SHORTEST_FRAME);
     }
 }
