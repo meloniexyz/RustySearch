@@ -1,9 +1,11 @@
-// Runs in every page before its own scripts. WebView2 does not say how a link was clicked when the
-// page asks for a new tab, so this tells RustySearch when the tab should open in the background.
+// Runs in every page before its own scripts, and tells RustySearch what WebView2 does not: when a
+// page starts to draw, and when a clicked link should open its new tab in the background.
 (() => {
   const app = window.chrome?.webview;
   if (!app) return;
   const post = app.postMessage.bind(app);
+  // Comes once there is content and its styles are loaded, long before the end of a slow page.
+  if (window === top) requestAnimationFrame(() => post("rustysearch:drawing"));
   addEventListener(
     "mousedown",
     (event) => {

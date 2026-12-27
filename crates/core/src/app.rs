@@ -275,7 +275,7 @@ impl Browser {
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(640.0, 400.0))
             .with_theme(Some(window_theme(settings.theme)))
-            // Shown after the first frame, so that it never flashes white.
+            // Seen after the first frame, so that it never flashes white.
             .with_visible(false);
         #[cfg(windows)]
         let attributes = {
@@ -293,6 +293,7 @@ impl Browser {
         if let Some(place) = place {
             platform::place_window(&window, place);
         }
+        platform::cover_window(&window, place);
         platform::set_window_icon(&window, settings.app_icon.resource());
         // An update makes the shortcuts anew, without an icon of their own. Windows then goes on showing
         // the picture it once kept for the program, which can be one of an older version.
