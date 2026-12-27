@@ -4,8 +4,19 @@ pub use imp::*;
 
 use crate::engine::PageRect;
 
-/// Window class, used to find a running RustySearch window.
-pub const WINDOW_CLASS: &str = "RustySearchWindow";
+/// Window class, used to find a running RustySearch window. The installer looks for it too.
+pub fn window_class() -> String {
+    instance_name("RustySearchWindow")
+}
+
+/// `RUSTYSEARCH_INSTANCE` gives a copy a name of its own. It can then run next to the usual one, which
+/// lets tests run on a PC where RustySearch is in use. It needs a `RUSTYSEARCH_DATA` of its own too.
+fn instance_name(name: &str) -> String {
+    match std::env::var("RUSTYSEARCH_INSTANCE") {
+        Ok(own) if !own.is_empty() => format!("{name}.{own}"),
+        _ => name.to_owned(),
+    }
+}
 
 /// The strip at the top of the window that stands in for a title bar, in physical pixels.
 #[derive(Default)]
@@ -205,7 +216,8 @@ mod imp {
     /// Returns `None` if another copy is still running after `wait_ms`.
     pub fn claim_instance(wait_ms: u32) -> Option<InstanceGuard> {
         unsafe {
-            let mutex = CreateMutexW(None, false, w!("Local\\RustySearch.Instance")).ok()?;
+            let name = HSTRING::from(super::instance_name("Local\\RustySearch.Instance"));
+            let mutex = CreateMutexW(None, false, &name).ok()?;
             // Abandoned means the previous owner crashed, so the claim is ours.
             let state = WaitForSingleObject(mutex, wait_ms);
             if state == WAIT_OBJECT_0 || state == WAIT_ABANDONED {
@@ -234,7 +246,7 @@ mod imp {
 
     /// Brings the running copy to the front, and has it open `url`.
     pub fn show_running_instance(url: Option<&str>) {
-        let class = HSTRING::from(super::WINDOW_CLASS);
+        let class = HSTRING::from(super::window_class());
         // A copy that is only just starting has no window yet.
         for _ in 0..50 {
             if let Ok(window) = unsafe { FindWindowW(&class, PCWSTR::null()) } {

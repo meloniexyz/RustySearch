@@ -271,7 +271,7 @@ impl Browser {
         #[cfg(windows)]
         let attributes = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attributes.with_class_name(platform::WINDOW_CLASS)
+            attributes.with_class_name(platform::window_class())
         };
         let window = Rc::new(
             event_loop
