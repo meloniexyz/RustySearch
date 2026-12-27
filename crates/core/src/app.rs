@@ -285,10 +285,9 @@ impl Browser {
             platform::place_window(&window, place);
         }
         platform::set_window_icon(&window, settings.app_icon.resource());
-        // An update makes the shortcuts anew, with the usual icon.
-        if settings.app_icon != AppIcon::default() {
-            set_shortcut_icon(settings.app_icon);
-        }
+        // An update makes the shortcuts anew, without an icon of their own. Windows then goes on showing
+        // the picture it once kept for the program, which can be one of an older version.
+        set_shortcut_icon(settings.app_icon);
         platform::listen_for_links(app.waker.clone());
 
         let Parts {

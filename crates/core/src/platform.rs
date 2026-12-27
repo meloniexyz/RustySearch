@@ -89,8 +89,8 @@ mod imp {
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows::Win32::UI::Shell::{
         DefSubclassProc, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserPinned, IShellLinkW,
-        KF_FLAG_DEFAULT, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
-        SetWindowSubclass, ShellExecuteW, ShellLink,
+        KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW,
+        SHChangeNotify, SHGetKnownFolderPath, SetWindowSubclass, ShellExecuteW, ShellLink,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GWL_STYLE, GetCursorPos,
@@ -350,10 +350,16 @@ mod imp {
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
                 return;
             }
+            let mut changed = false;
             for shortcut in shortcuts() {
-                if let Err(error) = change_shortcut(&shortcut, &program, icon) {
-                    log::error!("could not change {}: {error}", shortcut.display());
+                match change_shortcut(&shortcut, &program, icon) {
+                    Ok(new) => changed |= new,
+                    Err(error) => log::error!("could not change {}: {error}", shortcut.display()),
                 }
+            }
+            if changed {
+                // Has Windows load icons again instead of using the pictures it kept.
+                SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
             }
             CoUninitialize();
         });
@@ -388,12 +394,12 @@ mod imp {
         }
     }
 
-    /// Leaves shortcuts to other programs alone.
+    /// Leaves shortcuts to other programs alone. Returns whether this one had another icon.
     unsafe fn change_shortcut(
         shortcut: &Path,
         program: &Path,
         icon: u16,
-    ) -> windows::core::Result<()> {
+    ) -> windows::core::Result<bool> {
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             let file: IPersistFile = link.cast()?;
@@ -404,14 +410,14 @@ mod imp {
             link.GetPath(&mut buffer, ptr::null_mut(), 0)?;
             let target = text(&buffer);
             if !target.eq_ignore_ascii_case(&program.to_string_lossy()) {
-                return Ok(());
+                return Ok(false);
             }
             // Windows takes a number below zero as the number of a resource.
             let wanted = -i32::from(icon);
             let mut current = 0;
             link.GetIconLocation(&mut buffer, &mut current)?;
             if current == wanted && text(&buffer).eq_ignore_ascii_case(&target) {
-                return Ok(());
+                return Ok(false);
             }
             link.SetIconLocation(&HSTRING::from(target), wanted)?;
             file.Save(&path, true)?;
@@ -421,7 +427,7 @@ mod imp {
                 Some(path.as_ptr().cast()),
                 None,
             );
-            Ok(())
+            Ok(true)
         }
     }
 
