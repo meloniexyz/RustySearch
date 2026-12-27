@@ -1,8 +1,10 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use winit::event::WindowEvent;
 use winit::event_loop::EventLoopProxy;
+use winit::window::{Window, WindowId};
 
 use crate::cookies::Cookie;
 
@@ -134,15 +136,21 @@ pub enum Event {
     /// A page wants a new tab. Answer with [`Engine::open_popup`] and the same token.
     Popup {
         token: u64,
+        /// The tab with that page, if it is known.
+        opener: Option<TabId>,
         /// Leave the current tab in front.
         background: bool,
     },
     CloseTab(TabId),
     /// The page's process died. The engine has already dropped the tab.
     Crashed(TabId),
-    Shortcut(Shortcut),
-    /// The page took keyboard focus.
-    PageFocused,
+    /// Pressed in the page of `tab`.
+    Shortcut {
+        tab: Option<TabId>,
+        shortcut: Shortcut,
+    },
+    /// The page of this tab took keyboard focus.
+    PageFocused(Option<TabId>),
     /// The answer to [`Engine::export_cookies`].
     CookiesExported(Vec<Cookie>),
     /// The engine cannot run at all.
@@ -150,12 +158,41 @@ pub enum Event {
     Repaint,
 }
 
+impl Event {
+    /// The tab this is about, which tells the window it is for.
+    pub fn tab(&self) -> Option<TabId> {
+        match self {
+            Self::Title(tab, _)
+            | Self::Url(tab, _)
+            | Self::Loading(tab, _)
+            | Self::History { tab, .. }
+            | Self::Audio(tab, _)
+            | Self::Fullscreen(tab, _)
+            | Self::Zoom(tab, _)
+            | Self::CloseTab(tab)
+            | Self::Crashed(tab) => Some(*tab),
+            Self::Popup { opener: tab, .. }
+            | Self::Shortcut { tab, .. }
+            | Self::PageFocused(tab) => *tab,
+            Self::Icon { .. } | Self::CookiesExported(_) | Self::Failed(_) | Self::Repaint => None,
+        }
+    }
+}
+
 /// A web engine. Only one exists per process, and only one process runs at a time.
 pub trait Engine {
     fn kind(&self) -> EngineKind;
 
-    fn open(&mut self, tab: TabId, url: &str);
-    fn open_popup(&mut self, tab: TabId, token: u64);
+    /// Gets another window ready for pages. The engine was made with the first one. Only called if
+    /// [`Parts::new_painter`] is set, and so are the next two.
+    fn add_window(&mut self, _window: &Window) {}
+    /// Called before a window goes away, when none of its tabs has a page any more.
+    fn remove_window(&mut self, _window: WindowId) {}
+    /// Takes a tab and its live page to another window, where it is hidden at first.
+    fn move_tab(&mut self, _tab: TabId, _window: WindowId) {}
+
+    fn open(&mut self, window: WindowId, tab: TabId, url: &str);
+    fn open_popup(&mut self, window: WindowId, tab: TabId, token: u64);
     /// Drops the page and frees its memory.
     fn close(&mut self, tab: TabId);
     fn navigate(&mut self, tab: TabId, url: &str);
@@ -167,17 +204,17 @@ pub trait Engine {
     /// Shows a page larger or smaller, in percent. Holds until the next call, on other sites too.
     fn set_zoom(&mut self, tab: TabId, percent: u16);
     /// Opens the engine's own bar for finding text in the shown page.
-    fn find(&mut self) {}
+    fn find(&mut self, _window: WindowId) {}
     /// Opens the engine's own list of downloads over the shown page.
-    fn show_downloads(&mut self) {}
+    fn show_downloads(&mut self, _window: WindowId) {}
 
-    /// Shows one page and hides the rest. `None` hides them all.
-    fn show(&mut self, tab: Option<TabId>);
-    fn set_page_rect(&mut self, rect: PageRect);
-    fn focus_page(&mut self);
+    /// Shows one page in a window and hides the rest of its pages. `None` hides them all.
+    fn show(&mut self, window: WindowId, tab: Option<TabId>);
+    fn set_page_rect(&mut self, window: WindowId, rect: PageRect);
+    fn focus_page(&mut self, window: WindowId);
     /// Takes keyboard focus back from the page.
-    fn focus_ui(&mut self);
-    fn exit_fullscreen(&mut self);
+    fn focus_ui(&mut self, window: WindowId);
+    fn exit_fullscreen(&mut self, window: WindowId);
     fn set_dark(&mut self, dark: bool);
     fn set_block_ads(&mut self, block: bool);
 
@@ -191,7 +228,7 @@ pub trait Engine {
     fn export_cookies(&mut self);
 
     /// Lets an engine that draws into our window see raw input. Returns true if it used the event.
-    fn window_event(&mut self, _event: &WindowEvent, _over_page: bool) -> bool {
+    fn window_event(&mut self, _window: WindowId, _event: &WindowEvent, _over_page: bool) -> bool {
         false
     }
     /// Lets an engine that draws into our window add its page to the interface.
@@ -212,9 +249,14 @@ pub trait Painter {
     );
 }
 
+/// Makes a painter for one more window.
+pub type NewPainter = Box<dyn Fn(Rc<Window>) -> Result<Box<dyn Painter>, String>>;
+
 pub struct Parts {
     pub engine: Box<dyn Engine>,
     pub painter: Box<dyn Painter>,
+    /// Not set if the engine can only work in one window.
+    pub new_painter: Option<NewPainter>,
 }
 
 /// Wakes the event loop from any thread.

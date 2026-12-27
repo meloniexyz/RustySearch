@@ -1,6 +1,7 @@
 //! Pretends to be a web engine, so that the interface can be worked on outside Windows.
 
 use rustysearch_core::{Cookie, Engine, EngineKind, Event, PageRect, TabId, Waker};
+use winit::window::WindowId;
 
 pub struct StandIn {
     waker: Waker,
@@ -25,10 +26,10 @@ impl Engine for StandIn {
     fn kind(&self) -> EngineKind {
         EngineKind::WebView2
     }
-    fn open(&mut self, tab: TabId, url: &str) {
+    fn open(&mut self, _window: WindowId, tab: TabId, url: &str) {
         self.navigate(tab, url);
     }
-    fn open_popup(&mut self, _tab: TabId, _token: u64) {}
+    fn open_popup(&mut self, _window: WindowId, _tab: TabId, _token: u64) {}
     fn close(&mut self, _tab: TabId) {}
     fn navigate(&mut self, tab: TabId, url: &str) {
         self.send(Event::Title(tab, format!("Page at {url}")));
@@ -38,11 +39,11 @@ impl Engine for StandIn {
     fn reload(&mut self, _tab: TabId) {}
     fn stop(&mut self, _tab: TabId) {}
     fn set_zoom(&mut self, _tab: TabId, _percent: u16) {}
-    fn show(&mut self, _tab: Option<TabId>) {}
-    fn set_page_rect(&mut self, _rect: PageRect) {}
-    fn focus_page(&mut self) {}
-    fn focus_ui(&mut self) {}
-    fn exit_fullscreen(&mut self) {}
+    fn show(&mut self, _window: WindowId, _tab: Option<TabId>) {}
+    fn set_page_rect(&mut self, _window: WindowId, _rect: PageRect) {}
+    fn focus_page(&mut self, _window: WindowId) {}
+    fn focus_ui(&mut self, _window: WindowId) {}
+    fn exit_fullscreen(&mut self, _window: WindowId) {}
     fn set_dark(&mut self, _dark: bool) {}
     fn set_block_ads(&mut self, _block: bool) {}
     fn poll(&mut self) -> Vec<Event> {

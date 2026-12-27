@@ -106,8 +106,8 @@ try {
     Start-Sleep 1
     Save-Screen 'restored'
 
-    # Drag the second tab, which is asleep, to the front. Let go over the page, which is another
-    # program's window, to see that RustySearch keeps the mouse until then.
+    # Drag the second tab, which is asleep, to the front. Let go a little below the tabs, where it still
+    # belongs to this window.
     $corner = New-Object Win+Point; $null = [Win]::ClientToScreen($window, [ref]$corner)
     $top = $corner.Y + 20
     $null = [Win]::SetCursorPos($corner.X + 300, $top)
@@ -120,7 +120,7 @@ try {
     # The page wakes up and takes the focus while its tab is still held.
     Start-Sleep 3
     Save-Screen 'dragging'
-    $null = [Win]::SetCursorPos($corner.X + 80, $top + 300)
+    $null = [Win]::SetCursorPos($corner.X + 80, $top + 40)
     Start-Sleep -Milliseconds 300
     [Win]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
     # The new order is saved a few seconds later.

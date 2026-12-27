@@ -90,6 +90,8 @@ pub struct Settings {
     pub default_engine: EngineKind,
     pub theme: Theme,
     pub accent: Accent,
+    /// Lists the tabs at the side instead of across the top.
+    pub vertical_tabs: bool,
     pub app_icon: AppIcon,
     pub search: SearchEngine,
     pub block_ads: bool,
@@ -110,6 +112,7 @@ impl Default for Settings {
             default_engine: EngineKind::default(),
             theme: Theme::default(),
             accent: Accent::default(),
+            vertical_tabs: false,
             app_icon: AppIcon::default(),
             search: SearchEngine::default(),
             block_ads: true,
@@ -145,6 +148,24 @@ pub struct SavedTab {
 pub struct Session {
     pub tabs: Vec<SavedTab>,
     pub active: usize,
+}
+
+/// The tabs of every window. The first window is written the way older versions know.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindows {
+    #[serde(flatten)]
+    pub first: Session,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<SavedWindow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindow {
+    #[serde(flatten)]
+    pub session: Session,
+    pub place: Option<WindowPlace>,
 }
 
 /// Where the window was, in the coordinates that Windows uses for this.
@@ -215,12 +236,12 @@ impl Store {
         self.write("zoom.json", zoom);
     }
 
-    pub fn session(&self) -> Session {
+    pub fn session(&self) -> SavedWindows {
         read(&self.path("session.json"))
     }
 
-    pub fn save_session(&self, session: &Session) {
-        self.write("session.json", session);
+    pub fn save_session(&self, windows: &SavedWindows) {
+        self.write("session.json", windows);
     }
 
     pub fn window(&self) -> Option<WindowPlace> {
@@ -321,6 +342,23 @@ mod tests {
         };
         store.save_window(place);
         assert_eq!(store.window(), Some(place));
+    }
+
+    #[test]
+    fn sessions_of_older_versions_still_open() {
+        let store = temporary_store("session");
+        let old = r#"{"tabs":[{"title":"One","url":"https://example.com/"}],"active":0}"#;
+        fs::write(store.path("session.json"), old).unwrap();
+        let mut windows = store.session();
+        assert_eq!(windows.first.tabs.len(), 1);
+        assert!(windows.others.is_empty());
+
+        windows.others.push(SavedWindow {
+            session: windows.first.clone(),
+            place: None,
+        });
+        store.save_session(&windows);
+        assert_eq!(store.session(), windows);
     }
 
     #[test]

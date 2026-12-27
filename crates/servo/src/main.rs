@@ -27,6 +27,8 @@ fn main() {
                     waker,
                     store.path("servo"),
                 )),
+                // Servo draws into the one window it was started with.
+                new_painter: None,
             })
         }),
     );

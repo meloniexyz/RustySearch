@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::engine::TabId;
@@ -40,11 +41,13 @@ impl Tab {
     }
 }
 
-/// The open tabs. There is always at least one.
+/// Tabs move between windows, so no two of them share an id.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The open tabs of a window. There is always at least one.
 pub struct Tabs {
     list: Vec<Tab>,
     active: usize,
-    next_id: TabId,
     closed: Vec<SavedTab>,
 }
 
@@ -55,7 +58,6 @@ impl Tabs {
         let mut tabs = Self {
             list: Vec::new(),
             active: 0,
-            next_id: 1,
             closed: Vec::new(),
         };
         for saved in session.tabs {
@@ -69,6 +71,15 @@ impl Tabs {
         }
         tabs.active = session.active.min(tabs.list.len() - 1);
         tabs
+    }
+
+    /// The tabs of a new window that starts with this one.
+    pub fn of(tab: Tab) -> Self {
+        Self {
+            list: vec![tab],
+            active: 0,
+            closed: Vec::new(),
+        }
     }
 
     pub fn session(&self) -> Session {
@@ -130,8 +141,7 @@ impl Tabs {
     }
 
     fn insert(&mut self, index: usize, url: String, opener: Option<TabId>) -> TabId {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let index = index.min(self.list.len());
         if index <= self.active && !self.list.is_empty() {
             self.active += 1;
@@ -217,23 +227,58 @@ impl Tabs {
         }
     }
 
-    /// Removes a tab. Closing the last one leaves an empty new tab.
+    /// Closes a tab, which can be reopened. Closing the last one leaves an empty new tab.
     pub fn close(&mut self, id: TabId) {
-        let Some(index) = self.list.iter().position(|tab| tab.id == id) else {
+        if let Some(tab) = self.take(id) {
+            self.remember(tab);
+        }
+    }
+
+    fn remember(&mut self, tab: Tab) {
+        if tab.is_blank() {
             return;
-        };
-        let tab = self.list.remove(index);
-        let opener = tab.opener;
-        if !tab.is_blank() {
-            self.closed.push(SavedTab {
-                title: tab.title,
-                url: tab.url,
-                pinned: tab.pinned,
-            });
-            if self.closed.len() > REMEMBERED_CLOSED_TABS {
-                self.closed.remove(0);
+        }
+        self.closed.push(SavedTab {
+            title: tab.title,
+            url: tab.url,
+            pinned: tab.pinned,
+        });
+        if self.closed.len() > REMEMBERED_CLOSED_TABS {
+            self.closed.remove(0);
+        }
+    }
+
+    /// Puts a tab of another window at a position, and in front.
+    pub fn adopt(&mut self, mut tab: Tab, index: usize) {
+        let id = tab.id;
+        tab.opener = None;
+        self.list.push(tab);
+        self.move_to(id, index);
+        self.select(id);
+    }
+
+    /// Takes over what is left of a window that closes. Its tabs can be reopened here, and the pinned
+    /// ones stay open.
+    pub fn inherit(&mut self, other: Self) {
+        self.closed.extend(other.closed);
+        for tab in other.list {
+            if tab.pinned {
+                let id = tab.id;
+                self.list.push(tab);
+                self.move_to(id, usize::MAX);
+            } else {
+                self.remember(tab);
             }
         }
+        let extra = self.closed.len().saturating_sub(REMEMBERED_CLOSED_TABS);
+        self.closed.drain(..extra);
+    }
+
+    /// Takes a tab out. Taking the last one leaves an empty new tab.
+    pub fn take(&mut self, id: TabId) -> Option<Tab> {
+        let index = self.list.iter().position(|tab| tab.id == id)?;
+        let tab = self.list.remove(index);
+        let opener = tab.opener;
         if self.list.is_empty() {
             self.active = 0;
             self.insert(usize::MAX, String::new(), None);
@@ -250,6 +295,7 @@ impl Tabs {
         } else if index < self.active || self.active == self.list.len() {
             self.active -= 1;
         }
+        Some(tab)
     }
 
     pub fn has_closed(&self) -> bool {
@@ -408,6 +454,48 @@ mod tests {
         assert_eq!(urls(&tabs), ["b", "a", "c"]);
         tabs.close(ids[1]);
         assert!(tabs.take_closed().unwrap().pinned);
+    }
+
+    #[test]
+    fn tabs_move_between_windows() {
+        let mut first = three();
+        let b = first.active().id;
+        let mut second = Tabs::of(first.take(b).unwrap());
+        assert_eq!(urls(&first), ["a", "c"]);
+        assert_eq!(first.active().url, "c");
+        assert!(!first.has_closed(), "moving a tab does not close it");
+        assert_eq!(second.active().id, b);
+
+        first.adopt(second.take(b).unwrap(), 0);
+        assert_eq!(urls(&first), ["b", "a", "c"]);
+        assert_eq!(first.active().url, "b");
+        assert_eq!(urls(&second), [""]);
+
+        // A tab from elsewhere still cannot come before the pinned ones.
+        let pinned = first.iter().next().unwrap().id;
+        first.set_pinned(pinned, true);
+        let tab = three().take(second.active().id);
+        assert!(tab.is_none());
+        let mut other = three();
+        let c = other.iter().last().unwrap().id;
+        first.adopt(other.take(c).unwrap(), 0);
+        assert_eq!(urls(&first), ["b", "c", "a", "c"]);
+        assert_eq!(first.active().id, c);
+    }
+
+    #[test]
+    fn a_closed_window_leaves_its_tabs_to_another() {
+        let mut first = three();
+        let mut second = three();
+        let ids: Vec<_> = second.iter().map(|tab| tab.id).collect();
+        second.set_pinned(ids[0], true);
+        first.inherit(second);
+        assert_eq!(urls(&first), ["a", "a", "b", "c"]);
+        assert_eq!(first.pinned(), 1);
+        assert_eq!(first.active().url, "b");
+        assert_eq!(first.take_closed().unwrap().url, "c");
+        assert_eq!(first.take_closed().unwrap().url, "b");
+        assert!(!first.has_closed());
     }
 
     #[test]
