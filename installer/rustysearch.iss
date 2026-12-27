@@ -38,6 +38,12 @@ WizardBackImageFile=background.png
 WizardImageFile=
 WizardSmallImageFile=
 
+; scripts\build-installer.ps1 sets this when the installer will be signed.
+#ifdef Uninstallers
+SignedUninstaller=yes
+SignedUninstallerDir={#Uninstallers}
+#endif
+
 [Messages]
 SetupAppTitle=RustySearch
 SetupWindowTitle=RustySearch

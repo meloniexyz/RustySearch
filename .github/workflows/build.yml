@@ -113,7 +113,8 @@ jobs:
     name: RustySearch for Windows
     needs: [windows, servo]
     runs-on: windows-2022
-    timeout-minutes: 30
+    # Signing a release waits for somebody to approve it, twice.
+    timeout-minutes: ${{ github.event_name == 'push' && vars.SIGNPATH_ORGANIZATION_ID != '' && 350 || 30 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -124,11 +125,90 @@ jobs:
         with:
           name: servo-program
           path: dist/RustySearch/servo
+      # Only a new version is signed for real, because somebody has to approve each signature.
+      # Pull requests rehearse it, and without a SignPath account nothing is signed. See docs/signing.md.
+      - name: Choose how to sign
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNPATH: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version' | tr -d '\r')
+          signing=none
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            signing=rehearse
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$SIGNPATH" ] && ! gh release view "v$version" --json tagName; then
+            signing=signpath
+          fi
+          echo "Version $version, signing: $signing"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "signing=$signing" >> "$GITHUB_OUTPUT"
+
+      - name: Collect the programs to sign
+        if: steps.plan.outputs.signing != 'none'
+        shell: pwsh
+        run: ./scripts/build-installer.ps1 -Version ${{ steps.plan.outputs.version }} -Collect unsigned/programs
+      - name: Sign the programs with a throwaway certificate
+        if: steps.plan.outputs.signing == 'rehearse'
+        shell: pwsh
+        run: ./scripts/rehearse-signing.ps1 -From unsigned/programs -To signed/programs
+      - uses: actions/upload-artifact@v4
+        id: programs
+        if: steps.plan.outputs.signing == 'signpath'
+        with:
+          name: unsigned-programs
+          path: unsigned/programs
+      - name: Sign the programs
+        if: steps.plan.outputs.signing == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: rustysearch
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: programs
+          github-artifact-id: ${{ steps.programs.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.plan.outputs.version }}"
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: signed/programs
+
       - name: Build the installer
         shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version" /Odist installer\rustysearch.iss
+          $signed = if ('${{ steps.plan.outputs.signing }}' -ne 'none') { @{ Signed = 'signed/programs' } } else { @{} }
+          ./scripts/build-installer.ps1 -Version ${{ steps.plan.outputs.version }} @signed
+
+      - name: Sign the installer with a throwaway certificate
+        if: steps.plan.outputs.signing == 'rehearse'
+        shell: pwsh
+        run: ./scripts/rehearse-signing.ps1 -From dist -To signed/installer
+      - uses: actions/upload-artifact@v4
+        id: installer
+        if: steps.plan.outputs.signing == 'signpath'
+        with:
+          name: unsigned-installer
+          path: dist/RustySearchSetup.exe
+      - name: Sign the installer
+        if: steps.plan.outputs.signing == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: rustysearch
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.plan.outputs.version }}"
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: signed/installer
+      - name: Use the signed installer
+        if: steps.plan.outputs.signing != 'none'
+        shell: pwsh
+        run: Copy-Item signed/installer/RustySearchSetup.exe dist
+
       - name: Install, update and uninstall
         shell: pwsh
         run: ./scripts/try-installer.ps1 -Installer dist/RustySearchSetup.exe -Output try

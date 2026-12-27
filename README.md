@@ -92,6 +92,9 @@ Raise `version` in [`Cargo.toml`](Cargo.toml) and merge to `main`. The build the
 as a release, and installed copies download it within six hours of use. They check its SHA-256 and install
 it the next time RustySearch is opened. A merge that leaves the version alone publishes nothing.
 
+The installer is not signed yet. The build is ready for it, and [`docs/signing.md`](docs/signing.md) says
+what is missing.
+
 ## How it fits together
 
 | Folder | Contents |

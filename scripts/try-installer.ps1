@@ -53,6 +53,18 @@ foreach ($path in @("$app\rustysearch.exe", "$app\servo\rustysearch-servo.exe", 
     if (-not (Test-Path $path)) { throw "$path is missing" }
 }
 
+# In a signed installer, everything of ours is signed by the same publisher.
+$publisher = Get-AuthenticodeSignature $Installer
+if ($publisher.Status -ne 'NotSigned') {
+    foreach ($path in "$app\rustysearch.exe", "$app\servo\rustysearch-servo.exe", "$app\unins000.exe") {
+        $signature = Get-AuthenticodeSignature $path
+        if ($signature.Status -ne $publisher.Status -or $signature.SignerCertificate.Thumbprint -ne $publisher.SignerCertificate.Thumbprint) {
+            throw "$path has another signature than the installer: $($signature.Status)"
+        }
+    }
+    "Signed by $($publisher.SignerCertificate.Subject): $($publisher.Status)"
+}
+
 # Windows can offer it as the default browser.
 $known = Get-ItemPropertyValue 'HKCU:\Software\RegisteredApplications' RustySearch
 $page = Get-ItemPropertyValue "HKCU:\$known\URLAssociations" https
