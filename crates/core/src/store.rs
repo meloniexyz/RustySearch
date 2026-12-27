@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::app_icon::AppIcon;
 use crate::engine::EngineKind;
 use crate::history::History;
 
@@ -88,6 +89,7 @@ pub struct Settings {
     pub default_engine: EngineKind,
     pub theme: Theme,
     pub accent: Accent,
+    pub app_icon: AppIcon,
     pub search: SearchEngine,
     pub block_ads: bool,
     /// Minutes before a background tab is put to sleep. Zero means never.
@@ -107,6 +109,7 @@ impl Default for Settings {
             default_engine: EngineKind::default(),
             theme: Theme::default(),
             accent: Accent::default(),
+            app_icon: AppIcon::default(),
             search: SearchEngine::default(),
             block_ads: true,
             sleep_after: 15,

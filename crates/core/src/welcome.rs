@@ -10,7 +10,7 @@ use crate::engine::EngineKind;
 use crate::import::Source;
 use crate::store::{Accent, SearchEngine, Settings, Theme};
 use crate::theme::Palette;
-use crate::ui::{Action, TAB_STRIP_HEIGHT, View, choice, setting};
+use crate::ui::{Action, TAB_STRIP_HEIGHT, View, app_icon, choice, setting};
 
 /// The state of the setup while it is open.
 pub struct Welcome {
@@ -61,7 +61,8 @@ pub fn show(
     let mut changed = view.settings.clone();
     ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
         ui.vertical_centered(|ui| {
-            logo(ui, palette);
+            let (rect, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+            app_icon(ui, view.settings.app_icon, rect);
             let (title, note) = match welcome.step {
                 Step::Import => (
                     "Welcome to RustySearch",
@@ -111,28 +112,6 @@ fn glow(ui: &Ui, area: Rect, palette: Palette) {
         }
     }
     ui.painter().add(Shape::mesh(mesh));
-}
-
-/// The same drawing as `assets/rustysearch.ico`, with the accent colour.
-fn logo(ui: &mut Ui, palette: Palette) {
-    const SIZE: f32 = 72.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
-    let at = |x: f32, y: f32| rect.min + vec2(x, y) * SIZE;
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        SIZE * 0.2,
-        Color32::from_rgb(20, 20, 20),
-        Stroke::new(1.0_f32, palette.border),
-        StrokeKind::Outside,
-    );
-    let ring = Stroke::new(SIZE * 0.09, Color32::from_rgb(225, 225, 225));
-    painter.circle_stroke(at(0.45, 0.44), SIZE * 0.18, ring);
-    let (start, end) = (at(0.61, 0.60), at(0.77, 0.76));
-    painter.line_segment([start, end], Stroke::new(SIZE * 0.11, palette.accent));
-    for tip in [start, end] {
-        painter.circle_filled(tip, SIZE * 0.055, palette.accent);
-    }
 }
 
 fn buttons(ui: &mut Ui, welcome: &mut Welcome, palette: Palette, actions: &mut Vec<Action>) {

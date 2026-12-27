@@ -11,6 +11,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::app_icon::AppIcon;
 use crate::cookies::{self, Cookie};
 use crate::engine::{Engine, EngineKind, Event, PageRect, Painter, Parts, Shortcut, TabId, Waker};
 use crate::favicons::Favicons;
@@ -265,10 +266,8 @@ impl Browser {
             .with_visible(false);
         #[cfg(windows)]
         let attributes = {
-            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-            attributes
-                .with_class_name(platform::WINDOW_CLASS)
-                .with_window_icon(winit::window::Icon::from_resource(1, None).ok())
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_class_name(platform::WINDOW_CLASS)
         };
         let window = Rc::new(
             event_loop
@@ -277,6 +276,11 @@ impl Browser {
         );
 
         platform::remove_title_bar(&window);
+        platform::set_window_icon(&window, settings.app_icon.resource());
+        // An update makes the shortcuts anew, with the usual icon.
+        if settings.app_icon != AppIcon::default() {
+            set_shortcut_icon(settings.app_icon);
+        }
         platform::listen_for_links(app.waker.clone());
 
         let Parts {
@@ -976,6 +980,10 @@ impl Browser {
             self.update_check_at =
                 (self.updater.is_some() && settings.auto_update).then(Instant::now);
         }
+        if settings.app_icon != self.settings.app_icon {
+            platform::set_window_icon(&self.window, settings.app_icon.resource());
+            set_shortcut_icon(settings.app_icon);
+        }
         self.settings = settings;
         self.store.save_settings(&self.settings);
     }
@@ -1227,6 +1235,13 @@ impl Browser {
             self.window.set_title(&title);
             self.title = title;
         }
+    }
+}
+
+/// Gives the shortcuts of the installed copy this icon. They always start the WebView2 program.
+fn set_shortcut_icon(icon: AppIcon) {
+    if let Some(program) = launch::program(EngineKind::WebView2) {
+        platform::set_shortcut_icon(program, icon.resource());
     }
 }
 
