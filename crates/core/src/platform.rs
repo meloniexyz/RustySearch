@@ -53,6 +53,7 @@ mod imp {
         CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, RECT, WAIT_ABANDONED,
         WAIT_OBJECT_0, WPARAM,
     };
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         RDW_NOINTERNALPAINT, RDW_VALIDATE, RedrawWindow, ScreenToClient,
@@ -102,7 +103,7 @@ mod imp {
         TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPLACEMENT, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE,
         WM_NCHITTEST, WPF_RESTORETOMAXIMIZED, WS_THICKFRAME, WindowFromPoint,
     };
-    use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
+    use windows::core::{BOOL, GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
 
     /// Encrypts data so that only this Windows user can read it.
     pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -586,9 +587,32 @@ mod imp {
                 return;
             }
         }
-        if place.maximized {
+        // winit shows a window to maximise it, and hides it again if it should not be seen yet. So it
+        // stays out of sight in another way, until [`uncover_window`].
+        if place.maximized && cloak(handle, true) {
+            window.set_visible(true);
             window.set_maximized(true);
         }
+    }
+
+    /// Shows the window, now that something is drawn in it.
+    pub fn uncover_window(window: &winit::window::Window, place: Option<WindowPlace>) {
+        window.set_visible(true);
+        if let Some(handle) = handle(window)
+            && place.is_some_and(|place| place.maximized)
+        {
+            window.set_maximized(true);
+            cloak(handle, false);
+        }
+    }
+
+    /// Keeps a window off the screen, although it counts as shown.
+    fn cloak(window: HWND, cloaked: bool) -> bool {
+        let value = BOOL::from(cloaked);
+        let size = size_of::<BOOL>() as u32;
+        unsafe { DwmSetWindowAttribute(window, DWMWA_CLOAK, (&raw const value).cast(), size) }
+            .inspect_err(|error| log::error!("could not cloak the window: {error}"))
+            .is_ok()
     }
 
     pub fn set_title_bar(title_bar: TitleBar) {
@@ -783,6 +807,10 @@ mod imp {
     }
 
     pub fn place_window(_window: &winit::window::Window, _place: WindowPlace) {}
+
+    pub fn uncover_window(window: &winit::window::Window, _place: Option<WindowPlace>) {
+        window.set_visible(true);
+    }
 
     pub fn remove_title_bar(_window: &winit::window::Window) {}
 

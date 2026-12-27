@@ -4,6 +4,7 @@
 //! and cookies are left alone: browsers encrypt them for themselves.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -70,18 +71,18 @@ pub fn find_installed() -> Vec<Source> {
     }
 }
 
-/// The name and folder of every profile that has bookmarks.
+/// The name and folder of every profile. One without bookmarks still has preferences.
 fn profiles(root: &Path, kind: Kind) -> Vec<(String, PathBuf)> {
     let state = read_json(&root.join("Local State")).unwrap_or_default();
     // Older versions of Opera keep the only profile in the root itself.
-    let folders = subfolders(root).chain([root.to_owned()]);
+    let mut folders: Vec<_> = subfolders(root)
+        .filter(|folder| is_profile(folder, kind))
+        .collect();
+    if folders.is_empty() && is_profile(root, kind) {
+        folders.push(root.to_owned());
+    }
     folders
-        .filter(|folder| match kind {
-            Kind::Chromium => CHROMIUM_BOOKMARKS
-                .iter()
-                .any(|name| folder.join(name).is_file()),
-            Kind::Firefox => newest_backup(folder).is_some(),
-        })
+        .into_iter()
         .map(|folder| {
             let id = folder
                 .file_name()
@@ -98,6 +99,19 @@ fn profiles(root: &Path, kind: Kind) -> Vec<(String, PathBuf)> {
             (name.unwrap_or(id), folder)
         })
         .collect()
+}
+
+fn is_profile(folder: &Path, kind: Kind) -> bool {
+    // Chromium's own profiles, for guests and for the window that picks a profile.
+    let internal = ["Guest Profile", "System Profile"].map(|name| Some(OsStr::new(name)));
+    let has = |name: &str| folder.join(name).is_file();
+    match kind {
+        Kind::Chromium => {
+            !internal.contains(&folder.file_name())
+                && (has("Preferences") || CHROMIUM_BOOKMARKS.into_iter().any(has))
+        }
+        Kind::Firefox => has("prefs.js") || newest_backup(folder).is_some(),
+    }
 }
 
 fn subfolders(root: &Path) -> impl Iterator<Item = PathBuf> {
@@ -126,8 +140,10 @@ impl Source {
                 }
             }
             Kind::Firefox => {
-                let path = newest_backup(&self.folder)
-                    .ok_or_else(|| io::Error::other("no bookmarks were found"))?;
+                // Firefox makes the first one after a day or so.
+                let Some(path) = newest_backup(&self.folder) else {
+                    return Ok(found);
+                };
                 let file = read_mozilla_json(&path)?;
                 for root in children(&file) {
                     collect(root, "", &mut found);
@@ -342,6 +358,24 @@ mod tests {
         write(profile.join("Bookmarks"), file("https://local.example/"));
         let local = bookmark("Site", "https://local.example/", "");
         assert_eq!(found(&root), [local, account]);
+    }
+
+    #[test]
+    fn finds_browsers_that_have_no_bookmarks() {
+        let root = temporary_store("import-bare").path("");
+        let edge = root.join("Microsoft/Edge/User Data");
+        let light = r#"{"browser":{"theme":{"color_scheme":1}}}"#;
+        write(edge.join("Default/Preferences"), light);
+        write(edge.join("Guest Profile/Preferences"), "{}");
+        write(edge.join("System Profile/Preferences"), "{}");
+        write(root.join("Mozilla/Firefox/Profiles/ab.new/prefs.js"), "");
+        let sources = find(&root, &root);
+        let names: Vec<_> = sources.iter().map(|source| &source.name).collect();
+        assert_eq!(names, ["Edge", "Firefox"]);
+        assert!(sources.iter().all(|s| s.bookmarks().unwrap().is_empty()));
+        let mut settings = Settings::default();
+        sources[0].apply_preferences(&mut settings);
+        assert_eq!(settings.theme, Theme::Light);
     }
 
     #[test]

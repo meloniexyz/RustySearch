@@ -12,18 +12,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustysearch_core::{
-    Cookie, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, TabId, Waker,
+    Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, TabId, Waker,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionEnableCompletedHandler, ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
-    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
-    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
+    DocumentTitleChangedEventHandler, FaviconChangedEventHandler, FindStartCompletedHandler,
+    FocusChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
@@ -542,6 +543,14 @@ impl Inner {
 
         report("set the theme", self.apply_theme(&page));
         report("watch the windows of WebView2", self.watch_windows(&page));
+        // Otherwise the page is white until its site answers.
+        if self.dark.get() {
+            let [r, g, b, _] = DARK_BACKGROUND.to_array();
+            report(
+                "darken the empty page",
+                set_background(&page.controller, r, g, b),
+            );
+        }
         self.listen(tab, &page)?;
         self.apply_visibility(tab, &page);
         if self.muted.borrow().contains(&tab) {
@@ -997,9 +1006,23 @@ impl Inner {
                 })),
                 &mut token,
             )?;
+            // Pages without a background of their own expect white, or their text is hard to read.
+            let controller = page.controller.clone();
+            webview.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                    set_background(&controller, 255, 255, 255)
+                })),
+                &mut token,
+            )?;
             let inner = self.clone();
+            let controller = page.controller.clone();
             webview.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                    // Not every file that opens in a tab gives the event above.
+                    report(
+                        "lighten the page",
+                        set_background(&controller, 255, 255, 255),
+                    );
                     inner.send(Event::Loading(tab, false));
                     Ok(())
                 })),
@@ -1330,6 +1353,25 @@ fn set_muted(page: &OpenPage, muted: bool) -> Result<()> {
 /// WebView2 goes back to this size whenever a page loads.
 fn set_zoom(page: &OpenPage, percent: u16) -> Result<()> {
     unsafe { page.controller.SetZoomFactor(f64::from(percent) / 100.0) }
+}
+
+fn set_background(
+    controller: &ICoreWebView2Controller,
+    red: u8,
+    green: u8,
+    blue: u8,
+) -> Result<()> {
+    let color = COREWEBVIEW2_COLOR {
+        A: 255,
+        R: red,
+        G: green,
+        B: blue,
+    };
+    unsafe {
+        controller
+            .cast::<ICoreWebView2Controller2>()?
+            .SetDefaultBackgroundColor(color)
+    }
 }
 
 fn cookie_manager(webview: &ICoreWebView2) -> Result<ICoreWebView2CookieManager> {

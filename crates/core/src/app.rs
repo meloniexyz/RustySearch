@@ -280,7 +280,8 @@ impl Browser {
         );
 
         platform::remove_title_bar(&window);
-        if let Some(place) = store.window() {
+        let place = store.window();
+        if let Some(place) = place {
             platform::place_window(&window, place);
         }
         platform::set_window_icon(&window, settings.app_icon.resource());
@@ -393,7 +394,7 @@ impl Browser {
         if browser.tabs.active().is_blank() {
             browser.editing.focus_address();
         }
-        browser.window.set_visible(true);
+        platform::uncover_window(&browser.window, place);
         browser.visible = true;
         browser.window.request_redraw();
         Ok(browser)
