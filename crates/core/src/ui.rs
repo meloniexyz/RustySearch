@@ -1285,12 +1285,12 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                         "Block ads and trackers",
                         view.engine.blocking_note(),
                         |ui| {
-                            ui.checkbox(&mut changed.block_ads, "");
+                            tick_box(ui, palette, &mut changed.block_ads, "");
                         },
                     );
                     let note = "For suggestions in the address bar. The list never leaves this PC.";
                     setting(ui, palette, "Remember visited pages", note, |ui| {
-                        ui.checkbox(&mut changed.history, "");
+                        tick_box(ui, palette, &mut changed.history, "");
                         let some = view.history.iter().next().is_some();
                         if ui.add_enabled(some, egui::Button::new("Forget all")).clicked() {
                             actions.push(Action::ClearHistory);
@@ -1306,7 +1306,7 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                         });
                     }
                     setting(ui, palette, "Reopen tabs", "Bring back your tabs when RustySearch starts.", |ui| {
-                        ui.checkbox(&mut changed.restore_tabs, "");
+                        tick_box(ui, palette, &mut changed.restore_tabs, "");
                     });
                 });
 
@@ -1331,7 +1331,7 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                         "Low-end mode",
                         "For weaker PCs. Background tabs sleep after 2 minutes at most, and tabs and pages leave out animations.",
                         |ui| {
-                            ui.checkbox(&mut changed.low_end, "");
+                            tick_box(ui, palette, &mut changed.low_end, "");
                         },
                     );
                     setting(
@@ -1457,7 +1457,7 @@ fn updates(
     });
     let note = "Downloads new versions while RustySearch is open, and installs them the next time you open it.";
     setting(ui, palette, "Update automatically", note, |ui| {
-        ui.checkbox(&mut changed.auto_update, "");
+        tick_box(ui, palette, &mut changed.auto_update, "");
     });
 }
 
@@ -1498,6 +1498,55 @@ pub fn setting(
         });
     });
     ui.add_space(4.0);
+}
+
+/// A box to tick, as high as a button so that it lines up with one. The outline keeps an empty one
+/// easy to see.
+pub fn tick_box(ui: &mut Ui, palette: Palette, ticked: &mut bool, label: &str) {
+    let text = (!label.is_empty()).then(|| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font, palette.text)
+    });
+    let width = 20.0 + text.as_ref().map_or(0.0, |text| 8.0 + text.size().x);
+    let height =
+        ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    let (area, mut response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    if response.clicked() {
+        *ticked = !*ticked;
+        response.mark_changed();
+    }
+    let on = *ticked;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, label)
+    });
+    if let Some(text) = text {
+        let corner = egui::pos2(area.left() + 28.0, area.center().y - text.size().y / 2.0);
+        ui.painter().galley(corner, text, palette.text);
+    }
+    let rect = Rect::from_center_size(
+        area.left_center() + egui::vec2(10.0, 0.0),
+        egui::Vec2::splat(18.0),
+    );
+    let (fill, outline) = match (on, response.hovered() || response.has_focus()) {
+        (true, false) => (palette.accent, palette.accent),
+        (true, true) => (palette.accent, palette.text),
+        (false, false) => (palette.control, palette.muted),
+        (false, true) => (palette.hover, palette.text),
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        4,
+        fill,
+        Stroke::new(1.0_f32, outline),
+        egui::StrokeKind::Inside,
+    );
+    if on {
+        let tick = [(-4.0, 0.0), (-1.0, 3.5), (4.5, -3.5)];
+        let points = tick.map(|(x, y)| rect.center() + egui::vec2(x, y));
+        painter.line(points.to_vec(), Stroke::new(2.0_f32, Color32::WHITE));
+    }
 }
 
 pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
