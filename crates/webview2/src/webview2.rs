@@ -18,16 +18,18 @@ use rustysearch_core::{
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    BrowserExtensionEnableCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
+    BrowserExtensionEnableCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
     GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
-    SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
@@ -159,6 +161,7 @@ struct Inner {
     focus_wanted: Cell<bool>,
     rect: Cell<PageRect>,
     dark: Cell<bool>,
+    reduce_motion: Cell<bool>,
     block_ads: Cell<bool>,
     blocker: RefCell<Blocker>,
     new_blocker: RefCell<Option<NewBlocker>>,
@@ -193,6 +196,7 @@ impl WebView2 {
             focus_wanted: Cell::new(false),
             rect: Cell::default(),
             dark: Cell::new(true),
+            reduce_motion: Cell::new(false),
             block_ads: Cell::new(true),
             blocker: RefCell::new(Blocker::NotLoaded),
             new_blocker: RefCell::default(),
@@ -239,6 +243,21 @@ impl Engine for WebView2 {
 
     fn close(&mut self, tab: TabId) {
         self.0.close(tab);
+    }
+
+    fn pause(&mut self, tab: TabId) {
+        self.with_page(tab, "pause the page", |page| unsafe {
+            // Older WebView2 versions do not have this.
+            let Ok(webview) = page.webview.cast::<ICoreWebView2_3>() else {
+                return Ok(());
+            };
+            webview.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(
+                move |result, paused| {
+                    log::debug!("tab {tab} stands still: {paused}");
+                    result
+                },
+            )))
+        });
     }
 
     fn navigate(&mut self, tab: TabId, url: &str) {
@@ -404,6 +423,16 @@ impl Engine for WebView2 {
         }
     }
 
+    fn set_reduce_motion(&mut self, reduce: bool) {
+        self.0.reduce_motion.set(reduce);
+        let pages: Vec<_> = self.0.pages.borrow().keys().copied().collect();
+        for tab in pages {
+            self.with_page(tab, "change the animations", |page| {
+                reduce_motion(page, reduce)
+            });
+        }
+    }
+
     fn set_block_ads(&mut self, block: bool) {
         self.0.block_ads.set(block);
         self.0.apply_blocker(None);
@@ -560,6 +589,9 @@ impl Inner {
         };
 
         report("set the theme", self.apply_theme(&page));
+        if self.reduce_motion.get() {
+            report("leave out animations", reduce_motion(&page, true));
+        }
         report("watch the windows of WebView2", self.watch_windows(&page));
         // Otherwise the page is white until its site answers.
         if self.dark.get() {
@@ -1153,6 +1185,19 @@ impl Inner {
                 )?;
             }
 
+            if let Ok(webview) = webview.cast::<ICoreWebView2_4>() {
+                let inner = self.clone();
+                let running = Rc::new(Cell::new(0));
+                webview.add_DownloadStarting(
+                    &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                        args.map_or(Ok(()), |args| {
+                            inner.watch_download(tab, &args.DownloadOperation()?, &running)
+                        })
+                    })),
+                    &mut token,
+                )?;
+            }
+
             let inner = self.clone();
             page.controller.add_AcceleratorKeyPressed(
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
@@ -1203,6 +1248,40 @@ impl Inner {
             )?;
         }
         Ok(())
+    }
+
+    /// Counts a download as running until it is done, fails, or is paused.
+    fn watch_download(
+        self: &Rc<Self>,
+        tab: TabId,
+        download: &ICoreWebView2DownloadOperation,
+        running: &Rc<Cell<u32>>,
+    ) -> Result<()> {
+        let inner = self.clone();
+        let running = running.clone();
+        let counted = Cell::new(true);
+        running.set(running.get() + 1);
+        self.send(Event::Downloading(tab, true));
+        let mut token = 0;
+        unsafe {
+            download.add_StateChanged(
+                &StateChangedEventHandler::create(Box::new(move |download, _| {
+                    let Some(download) = download else {
+                        return Ok(());
+                    };
+                    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                    download.State(&mut state)?;
+                    let runs = state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                    if counted.replace(runs) != runs {
+                        let count = running.get();
+                        running.set(if runs { count + 1 } else { count - 1 });
+                        inner.send(Event::Downloading(tab, running.get() > 0));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )
+        }
     }
 
     fn read_icon(self: &Rc<Self>, webview: &ICoreWebView2) -> Result<()> {
@@ -1396,6 +1475,21 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
 
 fn set_muted(page: &OpenPage, muted: bool) -> Result<()> {
     unsafe { page.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted) }
+}
+
+/// Tells pages that the user prefers no animations. WebView2 has no setting for it.
+fn reduce_motion(page: &OpenPage, reduce: bool) -> Result<()> {
+    let value = if reduce { "reduce" } else { "" };
+    let media =
+        format!(r#"{{"features":[{{"name":"prefers-reduced-motion","value":"{value}"}}]}}"#);
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| result));
+    unsafe {
+        page.webview.CallDevToolsProtocolMethod(
+            w!("Emulation.setEmulatedMedia"),
+            &HSTRING::from(media),
+            &handler,
+        )
+    }
 }
 
 /// WebView2 goes back to this size whenever a page loads.

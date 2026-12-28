@@ -51,6 +51,9 @@ jobs:
       - name: Use icons, links, menus and suggestions
         shell: pwsh
         run: ./scripts/try-comfort.ps1 -Program target/release/rustysearch.exe -Output try/comfort
+      - name: Use low-end mode
+        shell: pwsh
+        run: ./scripts/try-low-end.ps1 -Program target/release/rustysearch.exe -Output try/low-end
       - uses: actions/upload-artifact@v4
         if: always()
         with:

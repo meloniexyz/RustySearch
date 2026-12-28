@@ -20,6 +20,10 @@ pub struct Tab {
     pub pinned: bool,
     /// Whether the engine holds a live page for this tab.
     pub awake: bool,
+    /// Whether that page stands still until the tab is looked at again.
+    pub paused: bool,
+    /// Closing the page would end its downloads.
+    pub downloading: bool,
     pub crashed: bool,
     /// The tab whose page opened this one.
     opener: Option<TabId>,
@@ -153,6 +157,8 @@ impl Tabs {
                 pinned: false,
                 opener,
                 awake: false,
+                paused: false,
+                downloading: false,
                 crashed: false,
                 hidden_since: Instant::now(),
             },
@@ -263,7 +269,8 @@ impl Tabs {
         self.closed.pop()
     }
 
-    /// Background tabs that have been idle for `after`. Tabs playing sound are left alone.
+    /// Background tabs that have been idle for `after`. Tabs that play sound or download something are
+    /// left alone.
     pub fn sleepy(&self, now: Instant, after: Duration) -> Vec<TabId> {
         self.candidates()
             .filter(|tab| now.duration_since(tab.hidden_since) >= after)
@@ -276,17 +283,35 @@ impl Tabs {
         self.candidates().map(|tab| tab.hidden_since + after).min()
     }
 
+    /// Background tabs that have been idle for `after`, and whose pages still run.
+    pub fn restless(&self, now: Instant, after: Duration) -> Vec<TabId> {
+        self.running()
+            .filter(|tab| now.duration_since(tab.hidden_since) >= after)
+            .map(|tab| tab.id)
+            .collect()
+    }
+
+    /// When the next page will be due to stand still.
+    pub fn next_pause(&self, after: Duration) -> Option<Instant> {
+        self.running().map(|tab| tab.hidden_since + after).min()
+    }
+
+    fn running(&self) -> impl Iterator<Item = &Tab> {
+        self.candidates().filter(|tab| !tab.paused)
+    }
+
     fn candidates(&self) -> impl Iterator<Item = &Tab> {
         let active = self.active().id;
         self.list
             .iter()
-            .filter(move |tab| tab.awake && !tab.audio && tab.id != active)
+            .filter(move |tab| tab.awake && !tab.audio && !tab.downloading && tab.id != active)
     }
 
-    /// Restarts the idle clock, for a tab that has just gone quiet.
+    /// Restarts the idle clock, for a tab that has just gone quiet or finished a download.
     pub fn touch(&mut self, id: TabId) {
         if let Some(tab) = self.get_mut(id) {
             tab.hidden_since = Instant::now();
+            tab.paused = false;
         }
     }
 }
@@ -434,6 +459,24 @@ mod tests {
         let sleepy = tabs.sleepy(later, Duration::from_secs(30));
         assert_eq!(sleepy, [tabs.list[0].id]);
         assert!(tabs.sleepy(later, Duration::from_secs(120)).is_empty());
+        tabs.list[0].downloading = true;
+        assert!(tabs.sleepy(later, Duration::from_secs(30)).is_empty());
+    }
+
+    #[test]
+    fn a_page_is_paused_once() {
+        let mut tabs = three();
+        let first = tabs.list[0].id;
+        tabs.list[0].awake = true;
+        let later = Instant::now() + Duration::from_secs(60);
+        let after = Duration::from_secs(30);
+        assert_eq!(tabs.restless(later, after), [first]);
+        tabs.list[0].paused = true;
+        assert!(tabs.restless(later, after).is_empty());
+        assert_eq!(tabs.next_pause(after), None);
+        assert_eq!(tabs.sleepy(later, after), [first], "it still goes to sleep");
+        tabs.touch(first);
+        assert_eq!(tabs.restless(later, after), [first]);
     }
 
     #[test]
