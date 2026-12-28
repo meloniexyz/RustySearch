@@ -71,6 +71,59 @@ $null = $setup.Handle
 Assert-Exit 'the update' $setup
 if (Get-Window rustysearch) { throw 'the update left the old copy running' }
 
+# Another browser is the default here, so a bar offers to change that. Its cross turns it off for good.
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Pointer {
+    public struct Point { public int X, Y; }
+    public struct Area { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int width, int height, bool paint);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w, out Area a);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w, ref Point p);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
+}
+'@
+$null = [Pointer]::SetProcessDPIAware()
+# The bar at half the width of the window, where it has no text.
+function Test-Bar {
+    $image = New-Object Drawing.Bitmap 1, 1
+    [Drawing.Graphics]::FromImage($image).CopyFromScreen($corner.X + $size.Right / 2 + 100, $corner.Y + 103, 0, 0, $image.Size)
+    $color = $image.GetPixel(0, 0)
+    $color.R -eq 219 -and $color.G -eq 58 -and $color.B -eq 134
+}
+$settings = "$env:RUSTYSEARCH_DATA\settings.json"
+[IO.File]::WriteAllText($settings, '{"welcomed":true,"accent":"pink"}')
+$browser = Start-Process "$app\rustysearch.exe" -PassThru
+$null = $browser.Handle
+Wait-Until 'RustySearch opens again' 60 { Get-Window rustysearch }
+Start-Sleep 3
+$window = (Get-Window rustysearch).MainWindowHandle
+# The usual size does not fit on the screen of GitHub's machines.
+$null = [Pointer]::MoveWindow($window, 40, 40, 940, 660, $true)
+$null = [Pointer]::SetForegroundWindow($window)
+Start-Sleep 1
+$corner = New-Object Pointer+Point
+$null = [Pointer]::ClientToScreen($window, [ref]$corner)
+$size = New-Object Pointer+Area
+$null = [Pointer]::GetClientRect($window, [ref]$size)
+"The window is $($size.Right) by $($size.Bottom), at $($corner.X), $($corner.Y)"
+Wait-Until 'a pink bar warns about the default browser' 10 { Test-Bar }
+Save-Screen '4-not-default'
+$null = [Pointer]::SetCursorPos($corner.X + $size.Right - 24, $corner.Y + 103)
+Start-Sleep -Milliseconds 300
+[Pointer]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 80
+[Pointer]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+Wait-Until 'the default browser warning is dismissed' 10 { (Get-Content $settings -Raw | ConvertFrom-Json).default_warning -eq $false }
+Wait-Until 'the bar is gone' 10 { -not (Test-Bar) }
+Save-Screen '5-dismissed'
+$null = (Get-Window rustysearch).CloseMainWindow()
+Assert-Exit 'RustySearch' $browser
+
 # The installed copy finds its Servo program. The update made the shortcuts anew, so they need the chosen
 # icon again. The copy on the taskbar stands in for a pinned one.
 $pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
@@ -80,7 +133,7 @@ Copy-Item $links[0] "$pins\RustySearch.lnk"
 Start-Process "$app\rustysearch.exe"
 Wait-Until 'Servo starts' 60 { Get-Window rustysearch-servo }
 Start-Sleep 5
-Save-Screen '4-servo'
+Save-Screen '6-servo'
 foreach ($link in $links + "$pins\RustySearch.lnk") {
     Wait-Until "$link has the chosen icon" 10 { (Get-LinkIcon $link) -eq "$app\rustysearch.exe,-7" }
 }

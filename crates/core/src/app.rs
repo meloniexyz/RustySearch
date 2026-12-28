@@ -269,6 +269,8 @@ struct Shared {
     install: Option<Installer>,
     update_check_at: Option<Instant>,
     memory_check_at: Instant,
+    /// Whether another browser opens the links of other apps.
+    other_is_default: bool,
     other_installed: bool,
     save_at: Option<Instant>,
 
@@ -373,7 +375,7 @@ impl Browser {
         let updater = Updater::new(&store, app.waker.clone());
         let update_check_at = (updater.is_some() && settings.auto_update)
             .then(|| Instant::now() + FIRST_UPDATE_CHECK);
-        let shared = Shared {
+        let mut shared = Shared {
             engine,
             new_painter,
             kind: app.kind,
@@ -387,12 +389,14 @@ impl Browser {
             install: None,
             update_check_at,
             memory_check_at: Instant::now(),
+            other_is_default: false,
             updater,
             other_installed: launch::program(app.kind.other()).is_some(),
             save_at: None,
             windows: 1,
             asks: Vec::new(),
         };
+        shared.check_default_browser();
         let mut first = BrowserWindow::new(window, painter, &shared, tabs);
         // A sleeping tab has no page that could tell its icon.
         let others = saved.others.iter().flat_map(|other| &other.session.tabs);
@@ -459,6 +463,13 @@ impl Browser {
     fn window_event(&mut self, id: WindowId, event: WindowEvent) {
         if let WindowEvent::Focused(true) | WindowEvent::MouseInput { .. } = event {
             self.front = id;
+        }
+        // The user may be back from choosing the default browser in Windows Settings.
+        if event == WindowEvent::Focused(true) && self.shared.warns_about_default() {
+            self.shared.check_default_browser();
+            if !self.shared.warns_about_default() {
+                self.redraw();
+            }
         }
         // The last events of a window can arrive after it closed.
         if let Some(index) = self.position(id) {
@@ -848,6 +859,24 @@ impl Shared {
         self.asks.push(Ask::Restyle(Box::new(before)));
     }
 
+    fn check_default_browser(&mut self) {
+        // Windows only knows the copies that were installed.
+        if self.updater.is_none() {
+            return;
+        }
+        let ours = platform::is_default_browser();
+        self.other_is_default = ours == Some(false);
+        if ours == Some(true) && !self.settings.default_warning {
+            // Warn again if another browser takes over later.
+            self.settings.default_warning = true;
+            self.store.save_settings(&self.settings);
+        }
+    }
+
+    fn warns_about_default(&self) -> bool {
+        self.other_is_default && self.settings.default_warning
+    }
+
     fn read(&mut self, id: TabId, command: Command) {
         let theme = self.settings.theme;
         let script = reading::script(command, theme, &Palette::of(theme, self.settings.accent));
@@ -1165,6 +1194,7 @@ impl BrowserWindow {
                 .as_ref()
                 .map(|leaving| leaving.message.as_str()),
             notice: self.notice.as_deref(),
+            default_warning: shared.warns_about_default(),
             update: shared.update.as_ref(),
             memory: self.memory,
         };

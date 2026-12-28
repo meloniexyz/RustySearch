@@ -108,6 +108,9 @@ pub struct Settings {
     pub auto_update: bool,
     /// Whether to keep the visited pages, for suggestions in the address bar.
     pub history: bool,
+    /// Whether to warn when another browser is the default. Dismissing the warning turns it off, until
+    /// RustySearch has been the default for once.
+    pub default_warning: bool,
     /// Whether the setup has been finished or skipped.
     pub welcomed: bool,
 }
@@ -129,6 +132,7 @@ impl Default for Settings {
             bookmarks_sidebar: false,
             auto_update: true,
             history: true,
+            default_warning: true,
             welcomed: false,
         }
     }

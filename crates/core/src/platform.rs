@@ -94,9 +94,11 @@ mod imp {
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::Shell::{
-        DefSubclassProc, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserPinned, IShellLinkW,
-        KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW,
-        SHChangeNotify, SHGetKnownFolderPath, SetWindowSubclass, ShellExecuteW, ShellLink,
+        AL_EFFECTIVE, AT_URLPROTOCOL, ApplicationAssociationRegistration, DefSubclassProc,
+        FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserPinned,
+        IApplicationAssociationRegistration, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED,
+        SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
+        SetWindowSubclass, ShellExecuteW, ShellLink,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GW_HWNDNEXT, GWL_EXSTYLE,
@@ -451,6 +453,32 @@ mod imp {
     fn text(buffer: &[u16]) -> String {
         let length = buffer.iter().position(|unit| *unit == 0);
         String::from_utf16_lossy(&buffer[..length.unwrap_or(buffer.len())])
+    }
+
+    /// Whether links from other apps open in RustySearch. `None` if Windows does not say.
+    pub fn is_default_browser() -> Option<bool> {
+        let current = unsafe {
+            let known: windows::core::Result<IApplicationAssociationRegistration> =
+                CoCreateInstance(
+                    &ApplicationAssociationRegistration,
+                    None,
+                    CLSCTX_INPROC_SERVER,
+                );
+            known.and_then(|known| {
+                let name = known.QueryCurrentDefault(w!("https"), AT_URLPROTOCOL, AL_EFFECTIVE)?;
+                let current = name.to_string();
+                CoTaskMemFree(Some(name.0.cast()));
+                Ok(current.unwrap_or_default())
+            })
+        };
+        match current {
+            // The name that the installer registers.
+            Ok(current) => Some(current == "RustySearchPage"),
+            Err(error) => {
+                log::warn!("could not read the default browser: {error}");
+                None
+            }
+        }
     }
 
     /// Opens the page of Windows Settings where the user can pick the default browser.
@@ -974,6 +1002,10 @@ mod imp {
     pub fn set_shortcut_icon(_program: PathBuf, _icon: u16) {}
 
     pub fn finish_shortcuts() {}
+
+    pub fn is_default_browser() -> Option<bool> {
+        None
+    }
 
     pub fn open_default_apps() {}
 
