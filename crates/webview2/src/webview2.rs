@@ -50,7 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, PWSTR, Result, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
+use winit::window::{Window, WindowId};
 
 /// Not a real tab. Used when cookies are needed but no page is open.
 const COOKIE_PAGE: TabId = 0;
@@ -141,8 +141,21 @@ thread_local! {
     static ENGINE: RefCell<Weak<Inner>> = RefCell::default();
 }
 
+/// One of our windows, and what its pages need to know about it.
+#[derive(Clone, Copy)]
+struct Pane {
+    handle: HWND,
+    shown: Option<TabId>,
+    /// Whether the keyboard belongs to the page. It may not exist yet, and the user can start to type
+    /// an address while WebView2 is still making it.
+    focus_wanted: bool,
+    rect: PageRect,
+}
+
 struct Inner {
-    window: HWND,
+    panes: RefCell<HashMap<WindowId, Pane>>,
+    /// The window of each tab that has a page.
+    homes: RefCell<HashMap<TabId, WindowId>>,
     waker: Waker,
     data: PathBuf,
     environment: RefCell<Option<ICoreWebView2Environment>>,
@@ -156,11 +169,6 @@ struct Inner {
     muted: RefCell<HashSet<TabId>>,
     /// In percent. Kept here because a page may not exist yet.
     zoom: RefCell<HashMap<TabId, u16>>,
-    shown: Cell<Option<TabId>>,
-    /// Whether the keyboard belongs to the page. It may not exist yet, and the user can start to type
-    /// an address while WebView2 is still making it.
-    focus_wanted: Cell<bool>,
-    rect: Cell<PageRect>,
     dark: Cell<bool>,
     reduce_motion: Cell<bool>,
     block_ads: Cell<bool>,
@@ -176,12 +184,10 @@ pub struct WebView2(Rc<Inner>);
 
 impl WebView2 {
     pub fn new(window: &Window, waker: Waker, data: PathBuf) -> std::result::Result<Self, String> {
-        let handle = window.window_handle().map_err(|error| error.to_string())?;
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return Err("not a Windows window".into());
-        };
+        let pane = Pane::new(window)?;
         let inner = Rc::new(Inner {
-            window: HWND(handle.hwnd.get() as *mut _),
+            panes: RefCell::new(HashMap::from([(window.id(), pane)])),
+            homes: RefCell::default(),
             waker,
             data,
             environment: RefCell::default(),
@@ -193,9 +199,6 @@ impl WebView2 {
             imported: RefCell::default(),
             muted: RefCell::default(),
             zoom: RefCell::default(),
-            shown: Cell::new(None),
-            focus_wanted: Cell::new(false),
-            rect: Cell::default(),
             dark: Cell::new(true),
             reduce_motion: Cell::new(false),
             block_ads: Cell::new(true),
@@ -226,16 +229,79 @@ impl Drop for WebView2 {
     }
 }
 
+impl Pane {
+    fn new(window: &Window) -> std::result::Result<Self, String> {
+        let handle = window.window_handle().map_err(|error| error.to_string())?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return Err("not a Windows window".into());
+        };
+        Ok(Self {
+            handle: HWND(handle.hwnd.get() as *mut _),
+            shown: None,
+            focus_wanted: false,
+            rect: PageRect::default(),
+        })
+    }
+}
+
 impl Engine for WebView2 {
     fn kind(&self) -> EngineKind {
         EngineKind::WebView2
     }
 
-    fn open(&mut self, tab: TabId, url: &str) {
+    fn add_window(&mut self, window: &Window) {
+        match Pane::new(window) {
+            Ok(pane) => {
+                self.0.panes.borrow_mut().insert(window.id(), pane);
+            }
+            Err(error) => log::error!("could not use the new window: {error}"),
+        }
+    }
+
+    fn remove_window(&mut self, window: WindowId) {
+        self.0.panes.borrow_mut().remove(&window);
+        // The test of the ad blocker may still run in there.
+        let test = self.0.new_blocker.borrow();
+        let test = test.as_ref().and_then(|blocker| blocker.test.clone());
+        if let Some(test) = test
+            && let Some(handle) = self.0.any_window()
+        {
+            report("move the page that tests the ad blocker", unsafe {
+                test.SetParentWindow(handle)
+            });
+        }
+    }
+
+    fn move_tab(&mut self, tab: TabId, window: WindowId) {
+        let known = self.0.homes.borrow().contains_key(&tab);
+        if !known {
+            // It is asleep.
+            return;
+        }
+        let before = self.0.homes.borrow_mut().insert(tab, window);
+        if let Some(before) = before {
+            self.0.change_pane(before, |pane| {
+                if pane.shown == Some(tab) {
+                    pane.shown = None;
+                }
+            });
+        }
+        // A page that WebView2 is still making moves once it is there.
+        if let Some(pane) = self.0.pane(window) {
+            self.with_page(tab, "move the page to another window", |page| unsafe {
+                page.controller.SetParentWindow(pane.handle)?;
+                page.controller.SetIsVisible(false)
+            });
+        }
+    }
+
+    fn open(&mut self, window: WindowId, tab: TabId, url: &str) {
+        self.0.homes.borrow_mut().insert(tab, window);
         self.0.start(tab, Start::Url(url.to_owned()));
     }
 
-    fn open_popup(&mut self, tab: TabId, token: u64) {
+    fn open_popup(&mut self, window: WindowId, tab: TabId, token: u64) {
+        self.0.homes.borrow_mut().insert(tab, window);
         let popup = self.0.popups.borrow_mut().remove(&token);
         if let Some(popup) = popup {
             self.0.start(tab, Start::Popup(popup));
@@ -325,9 +391,9 @@ impl Engine for WebView2 {
         });
     }
 
-    fn find(&mut self) {
-        self.focus_page();
-        let Some(tab) = self.0.shown.get() else {
+    fn find(&mut self, window: WindowId) {
+        self.focus_page(window);
+        let Some(tab) = self.0.shown(window) else {
             return;
         };
         let environment = self.0.environment.borrow().clone();
@@ -351,8 +417,8 @@ impl Engine for WebView2 {
         });
     }
 
-    fn show_downloads(&mut self) {
-        if let Some(tab) = self.0.shown.get() {
+    fn show_downloads(&mut self, window: WindowId) {
+        if let Some(tab) = self.0.shown(window) {
             self.with_page(tab, "show the downloads", |page| unsafe {
                 page.webview
                     .cast::<ICoreWebView2_9>()?
@@ -361,8 +427,9 @@ impl Engine for WebView2 {
         }
     }
 
-    fn show(&mut self, tab: Option<TabId>) {
-        let before = self.0.shown.replace(tab);
+    fn show(&mut self, window: WindowId, tab: Option<TabId>) {
+        let before = self.0.shown(window);
+        self.0.change_pane(window, |pane| pane.shown = tab);
         // The new page appears before the old one goes, so that nothing flashes in between.
         for tab in [tab, before].into_iter().flatten() {
             if let Some(page) = self.page(tab) {
@@ -371,44 +438,44 @@ impl Engine for WebView2 {
         }
     }
 
-    fn set_page_rect(&mut self, rect: PageRect) {
-        self.0.rect.set(rect);
-        if let Some(tab) = self.0.shown.get() {
+    fn set_page_rect(&mut self, window: WindowId, rect: PageRect) {
+        self.0.change_pane(window, |pane| pane.rect = rect);
+        if let Some(tab) = self.0.shown(window) {
             self.with_page(tab, "resize the page", |page| unsafe {
                 page.controller.SetBounds(to_rect(rect))
             });
         }
     }
 
-    fn focus_page(&mut self) {
-        self.0.focus_wanted.set(true);
-        if let Some(tab) = self.0.shown.get() {
-            self.with_page(tab, "focus the page", |page| unsafe {
-                page.controller
-                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
-            });
+    fn focus_page(&mut self, window: WindowId) {
+        self.0.change_pane(window, |pane| pane.focus_wanted = true);
+        if let Some(tab) = self.0.shown(window) {
+            self.with_page(tab, "focus the page", |page| self.0.give_focus(tab, page));
         }
     }
 
-    fn focus_ui(&mut self) {
-        self.0.focus_wanted.set(false);
+    fn focus_ui(&mut self, window: WindowId) {
+        self.0.change_pane(window, |pane| pane.focus_wanted = false);
+        let Some(Pane { handle, .. }) = self.0.pane(window) else {
+            return;
+        };
         unsafe {
             // Never pull focus away from another program. WebView2's find bar is a window of its own
             // that belongs to ours.
             let front = GetForegroundWindow();
-            if GetAncestor(front, GA_ROOTOWNER) == self.0.window {
-                if front != self.0.window {
-                    let _ = SetForegroundWindow(self.0.window);
+            if GetAncestor(front, GA_ROOTOWNER) == handle {
+                if front != handle {
+                    let _ = SetForegroundWindow(handle);
                 }
-                let _ = SetFocus(Some(self.0.window));
+                let _ = SetFocus(Some(handle));
             } else {
                 log::debug!("another window has the focus: {front:?}");
             }
         }
     }
 
-    fn exit_fullscreen(&mut self) {
-        if let Some(tab) = self.0.shown.get() {
+    fn exit_fullscreen(&mut self, window: WindowId) {
+        if let Some(tab) = self.0.shown(window) {
             self.with_page(tab, "leave full screen", |page| unsafe {
                 page.webview
                     .ExecuteScript(w!("document.exitFullscreen()"), None)
@@ -456,10 +523,20 @@ impl Engine for WebView2 {
         }
     }
 
-    fn window_event(&mut self, event: &winit::event::WindowEvent, _over_page: bool) -> bool {
+    fn window_event(
+        &mut self,
+        window: WindowId,
+        event: &winit::event::WindowEvent,
+        _over_page: bool,
+    ) -> bool {
+        if let winit::event::WindowEvent::Focused(true) = event
+            && let Some(tab) = self.0.shown(window)
+        {
+            self.with_page(tab, "focus the page", |page| self.0.give_focus(tab, page));
+        }
         // Menus and tooltips inside the page need to know that the window moved.
         if let winit::event::WindowEvent::Moved(_) = event
-            && let Some(tab) = self.0.shown.get()
+            && let Some(tab) = self.0.shown(window)
         {
             self.with_page(tab, "move the page", |page| unsafe {
                 page.controller.NotifyParentWindowPositionChanged()
@@ -473,6 +550,31 @@ impl Inner {
     fn send(&self, event: Event) {
         self.events.borrow_mut().push(event);
         self.waker.wake();
+    }
+
+    fn pane(&self, window: WindowId) -> Option<Pane> {
+        self.panes.borrow().get(&window).copied()
+    }
+
+    fn change_pane(&self, window: WindowId, change: impl FnOnce(&mut Pane)) {
+        if let Some(pane) = self.panes.borrow_mut().get_mut(&window) {
+            change(pane);
+        }
+    }
+
+    fn shown(&self, window: WindowId) -> Option<TabId> {
+        self.pane(window)?.shown
+    }
+
+    /// The window that a tab is in.
+    fn home(&self, tab: TabId) -> Option<Pane> {
+        let window = self.homes.borrow().get(&tab).copied()?;
+        self.pane(window)
+    }
+
+    /// For pages that nobody sees.
+    fn any_window(&self) -> Option<HWND> {
+        self.panes.borrow().values().next().map(|pane| pane.handle)
     }
 
     fn page(&self, tab: TabId) -> Option<OpenPage> {
@@ -550,29 +652,47 @@ impl Inner {
     }
 
     fn create_page(self: &Rc<Self>, environment: &ICoreWebView2Environment, tab: TabId) {
+        let home = self.home(tab).map(|pane| pane.handle);
+        let Some(parent) = home.or_else(|| self.any_window()) else {
+            return;
+        };
         let inner = self.clone();
+        let owner = environment.clone();
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |result, controller| {
                 match (result, controller) {
                     (Ok(()), Some(controller)) => {
-                        if let Err(error) = inner.page_ready(tab, controller) {
+                        if let Err(error) = inner.page_ready(tab, parent, controller) {
                             inner.fail(&error);
                         }
                     }
-                    (Err(error), _) => inner.fail(&error),
+                    (Err(error), _) => {
+                        // Its window may have closed in the meantime, with or without the tab.
+                        let waiting =
+                            matches!(inner.pages.borrow().get(&tab), Some(Page::Starting(_)));
+                        let moved = inner.home(tab).is_some_and(|pane| pane.handle != parent);
+                        match (waiting, moved) {
+                            (true, true) => inner.create_page(&owner, tab),
+                            (true, false) => inner.fail(&error),
+                            (false, _) => log::debug!("tab {tab} closed too soon: {error}"),
+                        }
+                    }
                     (Ok(()), None) => inner.fail(&windows::core::Error::empty()),
                 }
                 Ok(())
             },
         ));
-        if let Err(error) =
-            unsafe { environment.CreateCoreWebView2Controller(self.window, &handler) }
-        {
+        if let Err(error) = unsafe { environment.CreateCoreWebView2Controller(parent, &handler) } {
             self.fail(&error);
         }
     }
 
-    fn page_ready(self: &Rc<Self>, tab: TabId, controller: ICoreWebView2Controller) -> Result<()> {
+    fn page_ready(
+        self: &Rc<Self>,
+        tab: TabId,
+        parent: HWND,
+        controller: ICoreWebView2Controller,
+    ) -> Result<()> {
         let page = OpenPage {
             webview: unsafe { controller.CoreWebView2()? },
             controller,
@@ -589,6 +709,11 @@ impl Inner {
             return unsafe { page.controller.Close() };
         };
 
+        if let Some(home) = self.home(tab)
+            && home.handle != parent
+        {
+            unsafe { page.controller.SetParentWindow(home.handle)? };
+        }
         report("set the theme", self.apply_theme(&page));
         if self.reduce_motion.get() {
             report("leave out animations", reduce_motion(&page, true));
@@ -695,13 +820,25 @@ impl Inner {
             },
             Start::Nothing => {}
         }
-        if self.shown.get() == Some(tab) && self.focus_wanted.get() {
-            unsafe {
-                page.controller
-                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?
-            };
+        self.give_focus(tab, page)
+    }
+
+    /// Gives a page the keyboard if its window wants that. This would also bring the window to the
+    /// front, so a page behind another one of our windows waits until its own window is used.
+    fn give_focus(&self, tab: TabId, page: &OpenPage) -> Result<()> {
+        let home = self.home(tab);
+        let Some(home) = home.filter(|pane| pane.shown == Some(tab) && pane.focus_wanted) else {
+            return Ok(());
+        };
+        unsafe {
+            let front = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER);
+            let ours = |pane: &Pane| pane.handle == front;
+            if front != home.handle && self.panes.borrow().values().any(ours) {
+                return Ok(());
+            }
+            page.controller
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
         }
-        Ok(())
     }
 
     /// Finds the ad blocker in the profile, or adds it. WebView2 remembers it, and forgets it again
@@ -772,7 +909,8 @@ impl Inner {
             waker.wake();
         });
 
-        let Some(environment) = self.environment.borrow().clone() else {
+        let environment = self.environment.borrow().clone();
+        let (Some(environment), Some(window)) = (environment, self.any_window()) else {
             return;
         };
         let inner = self.clone();
@@ -792,7 +930,7 @@ impl Inner {
             },
         ));
         report("test the ad blocker", unsafe {
-            environment.CreateCoreWebView2Controller(self.window, &handler)
+            environment.CreateCoreWebView2Controller(window, &handler)
         });
     }
 
@@ -923,10 +1061,12 @@ impl Inner {
     }
 
     fn apply_visibility(&self, tab: TabId, page: &OpenPage) {
-        let visible = self.shown.get() == Some(tab);
+        let home = self.home(tab);
+        let shown = home.filter(|pane| pane.shown == Some(tab));
+        let visible = shown.is_some();
         let result = (|| unsafe {
-            if visible {
-                page.controller.SetBounds(to_rect(self.rect.get()))?;
+            if let Some(pane) = shown {
+                page.controller.SetBounds(to_rect(pane.rect))?;
             }
             page.controller.SetIsVisible(visible)?;
             // Older WebView2 versions do not have this.
@@ -959,6 +1099,14 @@ impl Inner {
     fn close(&self, tab: TabId) {
         self.muted.borrow_mut().remove(&tab);
         self.zoom.borrow_mut().remove(&tab);
+        let home = self.homes.borrow_mut().remove(&tab);
+        if let Some(home) = home {
+            self.change_pane(home, |pane| {
+                if pane.shown == Some(tab) {
+                    pane.shown = None;
+                }
+            });
+        }
         let page = self.pages.borrow_mut().remove(&tab);
         match page {
             Some(Page::Open(page)) => report("close the page", unsafe { page.controller.Close() }),
@@ -1119,7 +1267,7 @@ impl Inner {
             let inner = self.clone();
             webview.add_NewWindowRequested(
                 &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
-                    args.map_or(Ok(()), |args| inner.new_window(args))
+                    args.map_or(Ok(()), |args| inner.new_window(tab, args))
                 })),
                 &mut token,
             )?;
@@ -1209,14 +1357,20 @@ impl Inner {
                     let shortcut = shortcut(&args)?;
                     // Pages use Escape too, so they get it as well.
                     if shortcut == Some(Shortcut::CloseReading) {
-                        inner.send(Event::Shortcut(Shortcut::CloseReading));
+                        inner.send(Event::Shortcut {
+                            tab: Some(tab),
+                            shortcut: Shortcut::CloseReading,
+                        });
                     } else if let Some(shortcut) = shortcut
                         // A page with its own search gets the first go at this one.
                         && shortcut != Shortcut::Find
                     {
                         args.SetHandled(true)?;
                         log::debug!("{shortcut:?} in tab {tab}");
-                        inner.send(Event::Shortcut(shortcut));
+                        inner.send(Event::Shortcut {
+                            tab: Some(tab),
+                            shortcut,
+                        });
                     }
                     Ok(())
                 })),
@@ -1243,7 +1397,7 @@ impl Inner {
             page.controller.add_GotFocus(
                 &FocusChangedEventHandler::create(Box::new(move |_, _| {
                     log::debug!("tab {tab} has the focus");
-                    inner.send(Event::PageFocused);
+                    inner.send(Event::PageFocused(Some(tab)));
                     Ok(())
                 })),
                 &mut token,
@@ -1307,7 +1461,11 @@ impl Inner {
         unsafe { webview.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler) }
     }
 
-    fn new_window(&self, args: ICoreWebView2NewWindowRequestedEventArgs) -> Result<()> {
+    fn new_window(
+        &self,
+        opener: TabId,
+        args: ICoreWebView2NewWindowRequestedEventArgs,
+    ) -> Result<()> {
         unsafe {
             // Pages may only open tabs in answer to a click.
             if !flag(|value| args.IsUserInitiated(value))? {
@@ -1322,6 +1480,7 @@ impl Inner {
             let clicked = self.background_click.take();
             self.send(Event::Popup {
                 token,
+                opener: Some(opener),
                 background: clicked.is_some_and(|time| time.elapsed() < CLICK_TIME),
             });
         }
@@ -1374,13 +1533,22 @@ unsafe extern "system" fn window_hidden(
         if object != OBJID_WINDOW.0
             || hidden != GetForegroundWindow()
             || IsWindowVisible(hidden).as_bool()
-            || GetAncestor(hidden, GA_ROOTOWNER) != engine.window
         {
             return;
         }
-        let taken = SetForegroundWindow(engine.window).as_bool();
+        let owner = GetAncestor(hidden, GA_ROOTOWNER);
+        let pane = engine
+            .panes
+            .borrow()
+            .values()
+            .find(|pane| pane.handle == owner)
+            .copied();
+        let Some(pane) = pane else {
+            return;
+        };
+        let taken = SetForegroundWindow(pane.handle).as_bool();
         log::debug!("the find bar kept the keyboard, taken back: {taken}");
-        if let Some(page) = engine.shown.get().and_then(|tab| engine.page(tab)) {
+        if let Some(page) = pane.shown.and_then(|tab| engine.page(tab)) {
             report(
                 "focus the page",
                 page.controller

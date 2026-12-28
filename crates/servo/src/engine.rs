@@ -25,7 +25,7 @@ use url::Url;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseScrollDelta, WindowEvent};
 use winit::keyboard::ModifiersState;
-use winit::window::{CursorIcon, Window};
+use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::cookies;
 use crate::dialogs::Dialog;
@@ -224,10 +224,10 @@ impl ServoEngine {
             Button::Middle => MouseButton::Auxiliary,
             Button::Back | Button::Forward => {
                 if state == ElementState::Pressed {
-                    self.state.send(Event::Shortcut(match button {
+                    self.state.send_shortcut(match button {
                         Button::Back => Shortcut::Back,
                         _ => Shortcut::Forward,
-                    }));
+                    });
                 }
                 return;
             }
@@ -238,7 +238,7 @@ impl ServoEngine {
             ElementState::Released => MouseButtonAction::Up,
         };
         if action == MouseButtonAction::Down && !self.focused {
-            self.focus_page();
+            self.focus_page(self.state.window.id());
         }
         let event = MouseButtonEvent::new(action, button, self.pointer.into());
         webview.notify_input_event(InputEvent::MouseButton(event));
@@ -298,7 +298,7 @@ impl Engine for ServoEngine {
         EngineKind::Servo
     }
 
-    fn open(&mut self, tab: TabId, url: &str) {
+    fn open(&mut self, _window: WindowId, tab: TabId, url: &str) {
         let Some(servo) = &self.servo else {
             return;
         };
@@ -310,7 +310,7 @@ impl Engine for ServoEngine {
         self.state.send(Event::Loading(tab, true));
     }
 
-    fn open_popup(&mut self, tab: TabId, token: u64) {
+    fn open_popup(&mut self, _window: WindowId, tab: TabId, token: u64) {
         let request = self.state.popups.borrow_mut().remove(&token);
         if let Some(request) = request {
             let builder = request.builder(self.state.screen.page.clone());
@@ -377,7 +377,7 @@ impl Engine for ServoEngine {
         });
     }
 
-    fn show(&mut self, tab: Option<TabId>) {
+    fn show(&mut self, _window: WindowId, tab: Option<TabId>) {
         let before = self.shown();
         self.state.shown.set(tab);
         if let Some(before) = before {
@@ -393,29 +393,29 @@ impl Engine for ServoEngine {
         }
     }
 
-    fn set_page_rect(&mut self, rect: PageRect) {
+    fn set_page_rect(&mut self, _window: WindowId, rect: PageRect) {
         self.rect = rect;
         if let Some(webview) = self.shown() {
             webview.resize(self.page_size());
         }
     }
 
-    fn focus_page(&mut self) {
+    fn focus_page(&mut self, _window: WindowId) {
         self.focused = true;
         if let Some(webview) = self.shown() {
             webview.set_focused(true);
         }
-        self.state.send(Event::PageFocused);
+        self.state.send(Event::PageFocused(self.state.shown.get()));
     }
 
-    fn focus_ui(&mut self) {
+    fn focus_ui(&mut self, _window: WindowId) {
         self.focused = false;
         if let Some(webview) = self.shown() {
             webview.set_focused(false);
         }
     }
 
-    fn exit_fullscreen(&mut self) {
+    fn exit_fullscreen(&mut self, _window: WindowId) {
         if let Some(webview) = self.shown() {
             webview.exit_fullscreen();
         }
@@ -460,7 +460,7 @@ impl Engine for ServoEngine {
         self.state.send(Event::CookiesExported(cookies));
     }
 
-    fn window_event(&mut self, event: &WindowEvent, over_page: bool) -> bool {
+    fn window_event(&mut self, _window: WindowId, event: &WindowEvent, over_page: bool) -> bool {
         if let WindowEvent::ModifiersChanged(modifiers) = event {
             self.modifiers = modifiers.state();
         }
@@ -497,11 +497,11 @@ impl Engine for ServoEngine {
                     MouseScrollDelta::PixelDelta(delta) => delta.y,
                 };
                 if up != 0.0 {
-                    self.state.send(Event::Shortcut(if up > 0.0 {
+                    self.state.send_shortcut(if up > 0.0 {
                         Shortcut::ZoomIn
                     } else {
                         Shortcut::ZoomOut
-                    }));
+                    });
                 }
                 true
             }
@@ -560,6 +560,13 @@ impl State {
     fn send(&self, event: Event) {
         self.events.borrow_mut().push(event);
         self.waker.wake();
+    }
+
+    fn send_shortcut(&self, shortcut: Shortcut) {
+        self.send(Event::Shortcut {
+            tab: self.shown.get(),
+            shortcut,
+        });
     }
 
     fn tab_of(&self, webview: &WebView) -> Option<TabId> {
@@ -660,12 +667,13 @@ impl WebViewDelegate for State {
         self.window.set_cursor(cursor_icon(cursor));
     }
 
-    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+    fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
         let token = self.next_popup.get();
         self.next_popup.set(token + 1);
         self.popups.borrow_mut().insert(token, request);
         self.send(Event::Popup {
             token,
+            opener: self.tab_of(&parent),
             background: false,
         });
     }

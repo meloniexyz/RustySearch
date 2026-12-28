@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use egui::{
     Align, Align2, CentralPanel, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin,
-    Panel, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextureId,
-    Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Panel, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextureId, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use crate::app_icon::AppIcon;
@@ -27,6 +27,17 @@ const SIDEBAR_WIDTH: f32 = 236.0;
 /// The tabs stand in for the title bar, so the window buttons are in here too.
 pub const TAB_STRIP_HEIGHT: f32 = 40.0;
 const TOOLBAR_HEIGHT: f32 = 44.0;
+const TOOLBAR_MARGIN: Margin = Margin::symmetric(10, 6);
+/// The list of vertical tabs.
+const SIDE_TABS_WIDTH: f32 = 220.0;
+/// From one vertical tab to the next.
+const SIDE_TAB_PITCH: f32 = 36.0;
+const SIDE_TAB_GAP: f32 = 2.0;
+const SIDE_MARGIN: f32 = 8.0;
+/// Where the tabs across the top begin.
+const TABS_LEFT: f32 = 8.0;
+/// How far past the tabs one of them has to be pulled to leave the window.
+const PULL_OUT: f32 = 40.0;
 const ROW_HEIGHT: f32 = 34.0;
 /// Room for the icon and nothing else.
 const PINNED_TAB_WIDTH: f32 = 40.0;
@@ -52,6 +63,8 @@ pub enum Action {
     TabMenu(TabId),
     /// Put a tab at this position.
     MoveTab(TabId, usize),
+    /// Give a tab a window of its own, held by the mouse at this part of its width and height.
+    PullOut(TabId, Vec2),
     /// Go to an address or search, from the text as typed.
     Go(String),
     Open(String),
@@ -89,6 +102,8 @@ pub enum Action {
 pub struct View<'a> {
     pub engine: EngineKind,
     pub other_installed: bool,
+    /// Whether tabs can have windows of their own.
+    pub can_pull_out: bool,
     pub settings: &'a Settings,
     pub tabs: &'a Tabs,
     pub bookmarks: &'a [Bookmark],
@@ -116,10 +131,25 @@ impl View<'_> {
 /// A tab on its way to another place in the strip.
 struct Drag {
     tab: TabId,
-    /// Where the pointer holds the tab, as a part of its width.
-    grip: f32,
+    /// Where the pointer holds the tab, as a part of its width and height.
+    grip: Vec2,
     /// When the strip may scroll again, in egui's time.
     scroll_at: f64,
+}
+
+/// How the tabs were laid out in the last frame.
+#[derive(Clone, Copy)]
+struct TabLayout {
+    vertical: bool,
+    /// Everything that belongs to the tabs.
+    area: Rect,
+    /// Where the tabs that are not pinned start.
+    start: f32,
+    /// From one of them to the next.
+    pitch: f32,
+    /// The place of the first one in view.
+    first: usize,
+    visible: usize,
 }
 
 /// Text being edited, which has to survive between frames.
@@ -142,6 +172,9 @@ pub struct Editing {
     /// The tab and tab count the strip was last scrolled for.
     strip_seen: (TabId, usize),
     drag: Option<Drag>,
+    tab_layout: Option<TabLayout>,
+    /// The height of the part of the window that stands in for a title bar.
+    pub title_height: f32,
     /// Where the strip has something to click. The rest of it drags the window.
     pub strip_controls: Vec<Rect>,
     /// Set while the setup covers the whole window.
@@ -161,6 +194,14 @@ impl Editing {
     /// Whether a tab is held with the mouse.
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// The place for a tab that is dropped here, if this is where the tabs are.
+    pub fn drop_place(&self, at: Pos2) -> Option<usize> {
+        let tabs = self.tab_layout.filter(|tabs| tabs.area.contains(at))?;
+        let along = if tabs.vertical { at.y } else { at.x };
+        let past = ((along - tabs.start) / tabs.pitch).max(0.0) as usize;
+        Some(tabs.first + past.min(tabs.visible))
     }
 
     /// Whether the list of suggestions is open.
@@ -192,6 +233,19 @@ impl Editing {
     }
 }
 
+/// Where the only tab of a new window is held, for a grip as in [`Action::PullOut`].
+pub fn held_at(vertical: bool, grip: Vec2) -> Pos2 {
+    let tab = if vertical {
+        side_tab(TOOLBAR_HEIGHT + SIDE_MARGIN, 0.0, SIDE_TABS_WIDTH)
+    } else {
+        Rect::from_min_max(
+            pos2(TABS_LEFT, ABOVE_TABS),
+            pos2(TABS_LEFT + TAB_WIDTH.end(), TAB_STRIP_HEIGHT),
+        )
+    };
+    tab.min + grip * tab.size()
+}
+
 /// Draws one frame. `page` is called with the area that belongs to the web page.
 pub fn show(
     ui: &mut Ui,
@@ -203,6 +257,8 @@ pub fn show(
     let mut actions = Vec::new();
     let plain = Frame::NONE.fill(palette.background);
     editing.strip_controls.clear();
+    editing.tab_layout = None;
+    editing.title_height = TAB_STRIP_HEIGHT;
 
     if view.leaving.is_none()
         && let Some(welcome) = &mut editing.welcome
@@ -217,16 +273,33 @@ pub fn show(
     }
 
     if !view.fullscreen {
-        Panel::top("tabs")
-            .exact_size(TAB_STRIP_HEIGHT)
-            .show_separator_line(false)
-            .frame(Frame::NONE.fill(palette.strip))
-            .show_inside(ui, |ui| tab_strip(ui, view, palette, editing, &mut actions));
-        Panel::top("toolbar")
-            .exact_size(TOOLBAR_HEIGHT)
-            .show_separator_line(false)
-            .frame(plain.inner_margin(Margin::symmetric(10, 6)))
-            .show_inside(ui, |ui| toolbar(ui, view, palette, editing, &mut actions));
+        if view.settings.vertical_tabs {
+            editing.title_height = TOOLBAR_HEIGHT;
+            Panel::top("toolbar")
+                .exact_size(TOOLBAR_HEIGHT)
+                .show_separator_line(false)
+                .frame(plain)
+                .show_inside(ui, |ui| {
+                    title_toolbar(ui, view, palette, editing, &mut actions);
+                });
+            Panel::left("tabs")
+                .exact_size(SIDE_TABS_WIDTH)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(palette.strip))
+                .show_inside(ui, |ui| side_tabs(ui, view, palette, editing, &mut actions));
+        } else {
+            Panel::top("tabs")
+                .exact_size(TAB_STRIP_HEIGHT)
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(palette.strip))
+                .show_inside(ui, |ui| tab_strip(ui, view, palette, editing, &mut actions));
+            Panel::top("toolbar")
+                .exact_size(TOOLBAR_HEIGHT)
+                .show_separator_line(false)
+                .frame(plain.inner_margin(TOOLBAR_MARGIN))
+                .show_inside(ui, |ui| toolbar(ui, view, palette, editing, &mut actions));
+        }
         if editing.suggesting() {
             let height = editing.suggestions.len() as f32 * ROW_HEIGHT + 8.0;
             Panel::top("suggestions")
@@ -291,6 +364,7 @@ pub fn show(
     actions
 }
 
+/// The tabs across the top, in place of a title bar.
 fn tab_strip(
     ui: &mut Ui,
     view: &View,
@@ -299,23 +373,120 @@ fn tab_strip(
     actions: &mut Vec<Action>,
 ) {
     let strip = ui.max_rect();
-    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    let mut controls = window_buttons(ui, view, palette, strip, actions);
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    editing.strip_controls = window_buttons(ui, view, palette, strip, actions);
 
-    let left = strip.left() + 8.0;
+    let left = strip.left() + TABS_LEFT;
     let new_tab = vec2(32.0, 28.0);
     let taken = WINDOW_BUTTON_WIDTH * 3.0 + DRAG_WIDTH + new_tab.x + 8.0;
-    let room = (strip.right() - taken - left).max(*TAB_WIDTH.start());
+    let lane = Lane {
+        vertical: false,
+        start: left,
+        room: strip.right() - taken - left,
+        pinned: PINNED_TAB_WIDTH,
+        loose: TAB_WIDTH,
+    };
+    let end = tabs(ui, view, palette, editing, actions, lane);
+
+    let button = Rect::from_min_size(pos2(end + 6.0, strip.top() + 8.0), new_tab);
+    let area = up_to(strip.top(), button);
+    editing.strip_controls.push(area);
+    if icon_button_in(ui, palette, area, button, Icon::Plus, "New tab", true).clicked() {
+        actions.push(Action::NewTab);
+    }
+}
+
+/// The toolbar as a title bar, for when the tabs are at the side.
+fn title_toolbar(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    editing: &mut Editing,
+    actions: &mut Vec<Action>,
+) {
+    let strip = ui.max_rect();
+    editing.strip_controls = window_buttons(ui, view, palette, strip, actions);
+    let mut area = strip;
+    area.max.x -= WINDOW_BUTTON_WIDTH * 3.0 + (strip.width() * 0.1).max(DRAG_WIDTH);
+    editing.strip_controls.push(area);
+    let inside = UiBuilder::new().max_rect(area - TOOLBAR_MARGIN);
+    ui.scope_builder(inside, |ui| toolbar(ui, view, palette, editing, actions));
+}
+
+/// The tabs as a list at the side.
+fn side_tabs(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    editing: &mut Editing,
+    actions: &mut Vec<Action>,
+) {
+    let area = ui.max_rect();
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let start = area.top() + SIDE_MARGIN;
+    let lane = Lane {
+        vertical: true,
+        start,
+        // The button for a new tab comes after them.
+        room: area.bottom() - SIDE_MARGIN - SIDE_TAB_PITCH - start,
+        pinned: SIDE_TAB_PITCH,
+        loose: SIDE_TAB_PITCH..=SIDE_TAB_PITCH,
+    };
+    let end = tabs(ui, view, palette, editing, actions, lane);
+
+    let button = side_tab(end, area.left(), area.right());
+    let lead = Lead::Icon(Icon::Plus);
+    let result = ui
+        .push_id("new tab", |ui| {
+            item(ui, palette, button, "New tab", lead, Shape::Row, None)
+        })
+        .inner;
+    if result.clicked {
+        actions.push(Action::NewTab);
+    }
+}
+
+fn side_tab(top: f32, left: f32, right: f32) -> Rect {
+    Rect::from_min_max(
+        pos2(left + SIDE_MARGIN, top),
+        pos2(right - SIDE_MARGIN, top + SIDE_TAB_PITCH - SIDE_TAB_GAP),
+    )
+}
+
+/// The line that tabs stand in, from left to right or from top to bottom.
+struct Lane {
+    vertical: bool,
+    start: f32,
+    room: f32,
+    /// How much of the line a pinned tab takes, if there is room.
+    pinned: f32,
+    /// The same for any other tab.
+    loose: std::ops::RangeInclusive<f32>,
+}
+
+/// Draws the tabs, and returns where they end.
+fn tabs(
+    ui: &mut Ui,
+    view: &View,
+    palette: Palette,
+    editing: &mut Editing,
+    actions: &mut Vec<Action>,
+    lane: Lane,
+) -> f32 {
+    let strip = ui.max_rect();
+    let start = lane.start;
+    let along = |at: Pos2| if lane.vertical { at.y } else { at.x };
+    let (least, most) = (*lane.loose.start(), *lane.loose.end());
+    let room = lane.room.max(least);
     let count = view.tabs.iter().count();
     // Pinned tabs are always in view. The others get the room that is left.
     let pinned = view.tabs.pinned();
     let loose = count - pinned;
-    let pin_width =
-        ((room - *TAB_WIDTH.start()) / pinned.max(1) as f32).clamp(1.0, PINNED_TAB_WIDTH);
-    let pins_end = left + pinned as f32 * pin_width;
-    let room = room - (pins_end - left);
-    let width = (room / loose.max(1) as f32).clamp(*TAB_WIDTH.start(), *TAB_WIDTH.end());
-    let visible = ((room / width) as usize).max(1).min(loose);
+    let pin_pitch = ((room - least) / pinned.max(1) as f32).clamp(1.0, lane.pinned);
+    let pins_end = start + pinned as f32 * pin_pitch;
+    let room = room - (pins_end - start);
+    let pitch = (room / loose.max(1) as f32).clamp(least, most);
+    let visible = ((room / pitch) as usize).max(1).min(loose);
 
     // The wheel moves through tabs that do not fit. Otherwise the active one stays in view.
     let active = view.tabs.active().id;
@@ -343,6 +514,20 @@ fn tab_strip(
     }
     editing.first_tab = editing.first_tab.min(loose - visible);
 
+    // A tab that is pulled away from the others gets a window of its own.
+    if let Some(drag) = &editing.drag
+        && view.can_pull_out
+        && count > 1
+        && let Some(tab) = view.tabs.iter().find(|tab| tab.id == drag.tab)
+        && !tab.pinned
+        && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
+        && !pull_area(ui, strip, lane.vertical).contains(pointer)
+        && ui.input(|input| input.pointer.primary_down())
+    {
+        actions.push(Action::PullOut(drag.tab, drag.grip));
+        editing.drag = None;
+    }
+
     // While a tab is dragged, the strip already shows the order that letting go would give.
     let mut order: Vec<&Tab> = view.tabs.iter().collect();
     let mut held = None;
@@ -351,18 +536,18 @@ fn tab_strip(
         && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
     {
         // A pinned tab moves among the pinned ones, and any other among the rest.
-        let (start, width, places) = if from < pinned {
-            (left, pin_width, pinned)
+        let (start, pitch, places) = if from < pinned {
+            (start, pin_pitch, pinned)
         } else {
-            (pins_end, width, visible)
+            (pins_end, pitch, visible)
         };
-        let x = pointer.x - drag.grip * width;
-        let last = start + (places - 1) as f32 * width;
+        let at = along(pointer) - along(drag.grip.to_pos2()) * pitch;
+        let last = start + (places - 1) as f32 * pitch;
         let first = if from < pinned {
             editing.first_tab
-        } else if x < start - 4.0 {
+        } else if at < start - 4.0 {
             editing.first_tab.saturating_sub(1)
-        } else if x > last + 4.0 {
+        } else if at > last + 4.0 {
             (editing.first_tab + 1).min(loose - visible)
         } else {
             editing.first_tab
@@ -376,16 +561,16 @@ fn tab_strip(
             let wait = std::time::Duration::from_secs_f64(drag.scroll_at - now);
             ui.ctx().request_repaint_after(wait);
         }
-        let x = x.clamp(start, last);
+        let at = at.clamp(start, last);
         let before = if from < pinned {
             0
         } else {
             pinned + editing.first_tab
         };
-        let to = before + ((x - start) / width).round() as usize;
+        let to = before + ((at - start) / pitch).round() as usize;
         let tab = order.remove(from);
         order.insert(to, tab);
-        held = Some((tab, x, to));
+        held = Some((tab, at, to));
     }
 
     let first = pinned + editing.first_tab;
@@ -407,22 +592,30 @@ fn tab_strip(
             }
         }
         if slot < pinned {
-            places.push((*tab, left + place * pin_width));
+            places.push((*tab, start + place * pin_pitch));
         } else if shown.contains(&slot) {
-            places.push((*tab, pins_end + (place - first as f32) * width));
+            places.push((*tab, pins_end + (place - first as f32) * pitch));
         }
     }
     // The dragged tab comes last, so that it is on top.
-    places.extend(held.map(|(tab, x, _)| (tab, x)));
+    places.extend(held.map(|(tab, at, _)| (tab, at)));
 
-    for (tab, x) in places {
-        let width = if tab.pinned { pin_width } else { width };
-        let rect = Rect::from_min_max(
-            pos2(x, strip.top() + ABOVE_TABS),
-            pos2(x + width, strip.bottom()),
-        );
+    for (tab, at) in places {
+        let pitch = if tab.pinned { pin_pitch } else { pitch };
+        let rect = if lane.vertical {
+            let mut rect = side_tab(at, strip.left(), strip.right());
+            rect.max.y = rect.max.y.min(at + pitch);
+            rect
+        } else {
+            Rect::from_min_max(
+                pos2(at, strip.top() + ABOVE_TABS),
+                pos2(at + pitch, strip.bottom()),
+            )
+        };
         let held = held.filter(|(held, ..)| held.id == tab.id);
-        controls.push(up_to(strip.top(), rect));
+        if !lane.vertical {
+            editing.strip_controls.push(up_to(strip.top(), rect));
+        }
         let lead = match tab {
             Tab { muted: true, .. } => Lead::Icon(Icon::Muted),
             Tab { audio: true, .. } => Lead::Icon(Icon::Sound),
@@ -435,6 +628,11 @@ fn tab_strip(
             },
         };
         let selected = held.is_some() || tab.id == active && !view.settings_open;
+        let shape = if lane.vertical {
+            Shape::SideTab { selected }
+        } else {
+            Shape::Tab { selected }
+        };
         let result = ui
             .push_id(tab.id, |ui| {
                 item(
@@ -443,7 +641,7 @@ fn tab_strip(
                     rect,
                     &tab.label(),
                     lead,
-                    Shape::Tab { selected },
+                    shape,
                     // On a pinned tab, it would take the place of the icon.
                     (!tab.pinned).then_some("Close tab"),
                 )
@@ -460,9 +658,14 @@ fn tab_strip(
             }
         } else if result.drag_started {
             let origin = ui.input(|input| input.pointer.press_origin());
-            editing.drag = origin.map(|origin| Drag {
+            let grip = origin.map(|origin| {
+                ((origin - rect.min) / rect.size()).clamp(Vec2::ZERO, Vec2::splat(1.0))
+            });
+            // There is nowhere to put the only tab, so it takes the window along.
+            let alone = count == 1;
+            editing.drag = grip.filter(|_| !alone).map(|grip| Drag {
                 tab: tab.id,
-                grip: ((origin.x - rect.left()) / width).clamp(0.0, 1.0),
+                grip,
                 scroll_at: 0.0,
             });
             // Forget where the tabs were in an earlier drag.
@@ -471,6 +674,10 @@ fn tab_strip(
                     .animate_value_with_time(place_id(tab), slot as f32, 0.0);
             }
             actions.push(Action::SelectTab(tab.id));
+            actions.extend(
+                grip.filter(|_| alone)
+                    .map(|grip| Action::PullOut(tab.id, grip)),
+            );
         } else if (tab.audio || tab.muted) && !tab.pinned && view.engine.can_mute() && {
             let rect = Rect::from_center_size(lead_center(rect), vec2(24.0, 24.0));
             let id = ui.id().with(("mute", tab.id));
@@ -489,14 +696,34 @@ fn tab_strip(
         }
     }
 
-    let end = pins_end + visible as f32 * width;
-    let button = Rect::from_min_size(pos2(end + 6.0, strip.top() + 8.0), new_tab);
-    let area = up_to(strip.top(), button);
-    controls.push(area);
-    if icon_button_in(ui, palette, area, button, Icon::Plus, "New tab", true).clicked() {
-        actions.push(Action::NewTab);
+    if lane.vertical && pinned > 0 && loose > 0 {
+        let line = Stroke::new(1.0_f32, palette.control);
+        let across = strip.shrink2(vec2(SIDE_MARGIN * 2.0, 0.0)).x_range();
+        ui.painter()
+            .hline(across, pins_end - SIDE_TAB_GAP / 2.0, line);
     }
-    editing.strip_controls = controls;
+    editing.tab_layout = Some(TabLayout {
+        vertical: lane.vertical,
+        area: strip,
+        start: pins_end,
+        pitch,
+        first,
+        visible,
+    });
+    pins_end + visible as f32 * pitch
+}
+
+/// Where a dragged tab still belongs to its window. Along the tabs, that is as far as the window goes.
+fn pull_area(ui: &Ui, strip: Rect, vertical: bool) -> Rect {
+    let mut area = ui.ctx().content_rect();
+    if vertical {
+        area.min.x = strip.left();
+        area.max.x = strip.right();
+    } else {
+        area.min.y = strip.top();
+        area.max.y = strip.bottom();
+    }
+    area.expand(PULL_OUT)
 }
 
 /// The same rectangle, but starting at `top`.
@@ -672,6 +899,7 @@ struct RowResult {
 enum Shape {
     Row,
     Tab { selected: bool },
+    SideTab { selected: bool },
 }
 
 /// One line in the bookmarks sidebar.
@@ -690,9 +918,13 @@ fn item(
     shape: Shape,
     remove: Option<&str>,
 ) -> RowResult {
-    let selected = shape == Shape::Tab { selected: true };
+    let selected = matches!(
+        shape,
+        Shape::Tab { selected: true } | Shape::SideTab { selected: true }
+    );
     let (area, sense) = match shape {
         Shape::Row => (rect, Sense::click()),
+        Shape::SideTab { .. } => (rect, Sense::click_and_drag()),
         Shape::Tab { .. } => (
             up_to(rect.top() - ABOVE_TABS, rect),
             Sense::click_and_drag(),
@@ -705,7 +937,7 @@ fn item(
     let hovered = response.hovered() || !dragging && ui.rect_contains_pointer(area);
     let painter = ui.painter_at(rect);
     let corners = match shape {
-        Shape::Row => CornerRadius::same(6),
+        Shape::Row | Shape::SideTab { .. } => CornerRadius::same(6),
         // A tab stands on the toolbar.
         Shape::Tab { .. } => CornerRadius {
             nw: 8,
@@ -716,10 +948,17 @@ fn item(
     };
     if selected {
         painter.rect_filled(rect, corners, palette.background);
-        let bar = Rect::from_min_size(
-            pos2(rect.left() + 10.0, rect.top()),
-            vec2(rect.width() - 20.0, 2.0),
-        );
+        let bar = if let Shape::SideTab { .. } = shape {
+            Rect::from_min_size(
+                pos2(rect.left(), rect.top() + 9.0),
+                vec2(3.0, rect.height() - 18.0),
+            )
+        } else {
+            Rect::from_min_size(
+                pos2(rect.left() + 10.0, rect.top()),
+                vec2(rect.width() - 20.0, 2.0),
+            )
+        };
         painter.rect_filled(bar, 1.0, palette.accent);
     } else if hovered {
         painter.rect_filled(rect, corners, palette.hover.gamma_multiply(0.6));
@@ -784,7 +1023,7 @@ fn item(
 }
 
 /// The middle of the icon at the start of a tab or a row. A pinned tab is no wider than its icon.
-fn lead_center(rect: Rect) -> egui::Pos2 {
+fn lead_center(rect: Rect) -> Pos2 {
     let x = (rect.width() / 2.0).min(PINNED_TAB_WIDTH / 2.0);
     pos2(rect.left() + x, rect.center().y)
 }
@@ -1181,7 +1420,7 @@ fn bookmark_tile(
     view: &View,
     palette: Palette,
     bookmark: &Bookmark,
-    size: egui::Vec2,
+    size: Vec2,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let title = &bookmark.title;
@@ -1271,6 +1510,10 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                     });
                     setting(ui, palette, "Colour", "Used for highlights and buttons.", |ui| {
                         welcome::accents(ui, &mut changed.accent, changed.theme, palette);
+                    });
+                    setting(ui, palette, "Tabs", "Across the top, or in a list at the side.", |ui| {
+                        ui.selectable_value(&mut changed.vertical_tabs, true, "Side");
+                        ui.selectable_value(&mut changed.vertical_tabs, false, "Top");
                     });
                     app_icons(ui, palette, &mut changed.app_icon);
                 });
@@ -1573,6 +1816,7 @@ mod tests {
         context: egui::Context,
         tabs: Tabs,
         editing: Editing,
+        can_pull_out: bool,
         settings: Settings,
         history: History,
         zoom: u16,
@@ -1595,6 +1839,7 @@ mod tests {
                     active: 0,
                 }),
                 editing: Editing::default(),
+                can_pull_out: true,
                 settings: Settings::default(),
                 history: History::default(),
                 zoom: 100,
@@ -1617,6 +1862,7 @@ mod tests {
             let view = View {
                 engine: EngineKind::WebView2,
                 other_installed: false,
+                can_pull_out: self.can_pull_out,
                 settings: &self.settings,
                 tabs: &self.tabs,
                 bookmarks: &[],
@@ -1985,5 +2231,129 @@ mod tests {
         strip.button(990.0, false);
         assert_eq!(strip.tabs.iter().last().unwrap().url, "1");
         assert_eq!(strip.tabs.active().url, "1");
+    }
+
+    /// Moves the pointer through `points` with the button held from the first one on.
+    fn hold_through(strip: &mut Strip, points: &[Pos2]) {
+        strip.frame(vec![egui::Event::PointerMoved(points[0])]);
+        strip.frame(vec![button_at(points[0], true)]);
+        for point in &points[1..] {
+            strip.frame(vec![egui::Event::PointerMoved(*point)]);
+        }
+    }
+
+    fn button_at(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_tab_pulled_away_leaves_the_window() {
+        let mut strip = Strip::new(3);
+        let id = strip.tabs.iter().nth(1).unwrap().id;
+        // Half way along the second tab, which is 220 wide.
+        let from = pos2(338.0, 23.0);
+        hold_through(&mut strip, &[from, pos2(338.0, 60.0)]);
+        assert!(strip.actions.is_empty(), "still close to the others");
+        strip.frame(vec![egui::Event::PointerMoved(pos2(338.0, 90.0))]);
+        assert_eq!(
+            strip.actions,
+            [Action::PullOut(id, vec2(0.5, 0.5))],
+            "leaves once"
+        );
+        strip.frame(vec![egui::Event::PointerMoved(pos2(338.0, 200.0))]);
+        assert_eq!(strip.actions.len(), 1);
+        assert!(!strip.editing.dragging());
+        assert_eq!(
+            held_at(false, vec2(0.5, 0.5)),
+            pos2(118.0, 23.0),
+            "the new window keeps it under the pointer"
+        );
+    }
+
+    #[test]
+    fn tabs_that_cannot_leave_stay() {
+        let far = [pos2(20.0, 25.0), pos2(20.0, 60.0), pos2(20.0, 300.0)];
+        let mut strip = Strip::new(3);
+        strip.can_pull_out = false;
+        hold_through(&mut strip, &far);
+        assert!(strip.actions.is_empty());
+
+        let mut strip = Strip::new(3);
+        strip.tabs.set_pinned(strip.tabs.active().id, true);
+        strip.frame(Vec::new());
+        hold_through(&mut strip, &far);
+        assert!(strip.actions.is_empty());
+    }
+
+    #[test]
+    fn the_only_tab_takes_the_window_along() {
+        let mut strip = Strip::new(1);
+        hold_through(&mut strip, &[pos2(118.0, 23.0), pos2(130.0, 25.0)]);
+        let id = strip.tabs.active().id;
+        assert_eq!(strip.actions, [Action::PullOut(id, vec2(0.5, 0.5))]);
+        assert!(!strip.editing.dragging());
+    }
+
+    #[test]
+    fn a_dropped_tab_lands_between_the_others() {
+        let mut strip = Strip::new(3);
+        let place = |strip: &Strip, x, y| strip.editing.drop_place(pos2(x, y));
+        assert_eq!(place(&strip, 2.0, 20.0), Some(0));
+        assert_eq!(place(&strip, 300.0, 20.0), Some(1));
+        assert_eq!(place(&strip, 800.0, 20.0), Some(3));
+        assert_eq!(place(&strip, 300.0, 60.0), None);
+
+        strip.settings.vertical_tabs = true;
+        strip.frame(Vec::new());
+        assert_eq!(place(&strip, 300.0, 20.0), None);
+        assert_eq!(place(&strip, 100.0, 100.0), Some(1));
+        assert_eq!(place(&strip, 100.0, 500.0), Some(3));
+    }
+
+    #[test]
+    fn vertical_tabs_work_like_the_others() {
+        let mut strip = Strip::new(3);
+        strip.settings.vertical_tabs = true;
+        strip.frame(Vec::new());
+        assert_eq!(strip.editing.title_height, TOOLBAR_HEIGHT);
+        // They start at 52, 88 and 124, and the button for a new one at 160.
+        let click = |strip: &mut Strip, at| {
+            strip.frame(vec![egui::Event::PointerMoved(at)]);
+            strip.frame(vec![button_at(at, true)]);
+            strip.frame(vec![button_at(at, false)]);
+        };
+        click(&mut strip, pos2(60.0, 105.0));
+        assert_eq!(strip.tabs.active().url, "2");
+        click(&mut strip, pos2(60.0, 177.0));
+        assert_eq!(strip.actions, [Action::NewTab]);
+        strip.actions.clear();
+
+        let down = [pos2(60.0, 69.0), pos2(60.0, 100.0), pos2(60.0, 141.0)];
+        hold_through(&mut strip, &down);
+        strip.frame(vec![button_at(down[2], false)]);
+        assert_eq!(strip.order(), "2 3 1");
+
+        let id = strip.tabs.iter().next().unwrap().id;
+        let away = [pos2(110.0, 69.0), pos2(200.0, 69.0), pos2(300.0, 69.0)];
+        hold_through(&mut strip, &away);
+        assert_eq!(strip.actions, [Action::PullOut(id, vec2(0.5, 0.5))]);
+        assert_eq!(held_at(true, vec2(0.5, 0.5)), pos2(110.0, 69.0));
+    }
+
+    #[test]
+    fn many_vertical_tabs_leave_room_for_the_button() {
+        let mut strip = Strip::new(40);
+        strip.settings.vertical_tabs = true;
+        strip.tabs.select_index(usize::MAX);
+        strip.frame(Vec::new());
+        let tabs = strip.editing.tab_layout.unwrap();
+        assert_eq!(tabs.first + tabs.visible, 40, "the active tab is in view");
+        let end = tabs.start + tabs.visible as f32 * tabs.pitch;
+        assert!(end + SIDE_TAB_PITCH <= 600.0);
     }
 }

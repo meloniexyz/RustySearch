@@ -27,7 +27,13 @@ fn main() {
                 let _ = store;
                 Box::new(stand_in::StandIn::new(waker))
             };
-            Ok(Parts { engine, painter })
+            Ok(Parts {
+                engine,
+                painter,
+                new_painter: Some(Box::new(|window| {
+                    Ok(Box::new(painter::SoftwarePainter::new(window)?))
+                })),
+            })
         }),
     );
 }

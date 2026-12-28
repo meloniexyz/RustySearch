@@ -35,7 +35,7 @@ pub enum MenuItem {
 #[cfg(windows)]
 mod imp {
     use std::cell::RefCell;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
     use std::io;
     use std::path::{Path, PathBuf};
@@ -49,13 +49,18 @@ mod imp {
     use crate::engine::Waker;
     use crate::store::WindowPlace;
 
+    use winit::dpi::PhysicalPosition;
+    use winit::window::WindowId;
+
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, RECT, WAIT_ABANDONED,
         WAIT_OBJECT_0, WPARAM,
     };
-    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_CLOAK, DWMWA_CLOAKED, DwmGetWindowAttribute, DwmSetWindowAttribute,
+    };
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PtInRect,
         RDW_NOINTERNALPAINT, RDW_VALIDATE, RedrawWindow, ScreenToClient,
     };
     use windows::Win32::Networking::WinHttp::{
@@ -87,21 +92,24 @@ mod imp {
         SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::Shell::{
         DefSubclassProc, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserPinned, IShellLinkW,
         KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW,
         SHChangeNotify, SHGetKnownFolderPath, SetWindowSubclass, ShellExecuteW, ShellLink,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GWL_STYLE, GetCursorPos,
-        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GW_HWNDNEXT, GWL_EXSTYLE,
+        GWL_STYLE, GetCursorPos, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
+        GetWindowPlacement, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsWindowVisible,
         IsZoomed, MB_ICONERROR, MB_OK, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW,
-        NCCALCSIZE_PARAMS, PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SMTO_ABORTIFHUNG,
-        SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
-        SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPLACEMENT, WM_COPYDATA, WM_MOUSEMOVE, WM_NCCALCSIZE,
-        WM_NCHITTEST, WPF_RESTORETOMAXIMIZED, WS_THICKFRAME, WindowFromPoint,
+        NCCALCSIZE_PARAMS, PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SM_SWAPBUTTON,
+        SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SendMessageTimeoutW, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPLACEMENT, WM_COPYDATA, WM_MOUSEMOVE,
+        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WPF_RESTORETOMAXIMIZED, WS_EX_TRANSPARENT,
+        WS_THICKFRAME, WindowFromPoint,
     };
     use windows::core::{BOOL, GUID, HSTRING, Interface, PCSTR, PCWSTR, w};
 
@@ -539,7 +547,8 @@ mod imp {
     }
 
     thread_local! {
-        static TITLE_BAR: RefCell<TitleBar> = RefCell::default();
+        /// By window handle.
+        static TITLE_BARS: RefCell<HashMap<isize, TitleBar>> = RefCell::default();
         static LINKS: RefCell<Links> = RefCell::default();
     }
 
@@ -634,8 +643,68 @@ mod imp {
             .is_ok()
     }
 
-    pub fn set_title_bar(title_bar: TitleBar) {
-        TITLE_BAR.set(title_bar);
+    pub fn set_title_bar(window: &winit::window::Window, title_bar: TitleBar) {
+        if let Some(window) = handle(window) {
+            TITLE_BARS.with_borrow_mut(|bars| bars.insert(window.0 as isize, title_bar));
+        }
+    }
+
+    /// Where the mouse pointer is on the desktop.
+    pub fn pointer() -> Option<PhysicalPosition<i32>> {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point) }.ok()?;
+        Some(PhysicalPosition::new(point.x, point.y))
+    }
+
+    /// Whether the main mouse button is down at this moment.
+    pub fn mouse_held() -> bool {
+        unsafe {
+            // This tells about the real buttons, which people can swap.
+            let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+                VK_RBUTTON
+            } else {
+                VK_LBUTTON
+            };
+            GetAsyncKeyState(i32::from(button.0)) < 0
+        }
+    }
+
+    /// The window that someone would see at a point if `window` was not there.
+    pub fn window_below(
+        window: &winit::window::Window,
+        point: PhysicalPosition<i32>,
+    ) -> Option<WindowId> {
+        let point = POINT {
+            x: point.x,
+            y: point.y,
+        };
+        let mut next = handle(window)?;
+        unsafe {
+            loop {
+                next = GetWindow(next, GW_HWNDNEXT).ok()?;
+                let mut area = RECT::default();
+                // Overlays that let clicks through cover the whole screen, and nobody sees them.
+                let overlay =
+                    GetWindowLongPtrW(next, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0;
+                if !overlay
+                    && IsWindowVisible(next).as_bool()
+                    && !IsIconic(next).as_bool()
+                    && !is_cloaked(next)
+                    && GetWindowRect(next, &mut area).is_ok()
+                    && PtInRect(&area, point).as_bool()
+                {
+                    return Some(WindowId::from(next.0 as u64));
+                }
+            }
+        }
+    }
+
+    /// Windows of other desktops, and of apps that wait in the background, count as visible.
+    fn is_cloaked(window: HWND) -> bool {
+        let mut cloaked = 0u32;
+        let size = size_of::<u32>() as u32;
+        let value = (&raw mut cloaked).cast();
+        unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED, value, size) }.is_ok() && cloaked != 0
     }
 
     unsafe extern "system" fn title_bar_proc(
@@ -674,6 +743,10 @@ mod imp {
                     LRESULT(hit(window, point) as isize)
                 }
                 WM_COPYDATA if receive_link(lparam.0 as *const COPYDATASTRUCT) => LRESULT(1),
+                WM_NCDESTROY => {
+                    TITLE_BARS.with_borrow_mut(|bars| bars.remove(&(window.0 as isize)));
+                    DefSubclassProc(window, message, wparam, lparam)
+                }
                 _ => DefSubclassProc(window, message, wparam, lparam),
             }
         }
@@ -681,7 +754,10 @@ mod imp {
 
     /// What lies under a point in the window's content.
     fn hit(window: HWND, point: POINT) -> u32 {
-        let (on_control, on_strip) = TITLE_BAR.with_borrow(|title_bar| {
+        let (on_control, on_strip) = TITLE_BARS.with_borrow(|bars| {
+            let Some(title_bar) = bars.get(&(window.0 as isize)) else {
+                return (false, false);
+            };
             let on_control = title_bar.controls.iter().any(|rect| {
                 (rect.x..rect.x + rect.width).contains(&point.x)
                     && (rect.y..rect.y + rect.height).contains(&point.y)
@@ -821,6 +897,9 @@ mod imp {
     use crate::engine::Waker;
     use crate::store::WindowPlace;
 
+    use winit::dpi::PhysicalPosition;
+    use winit::window::WindowId;
+
     pub fn window_place(_window: &winit::window::Window) -> Option<WindowPlace> {
         None
     }
@@ -835,7 +914,22 @@ mod imp {
 
     pub fn remove_title_bar(_window: &winit::window::Window) {}
 
-    pub fn set_title_bar(_title_bar: TitleBar) {}
+    pub fn set_title_bar(_window: &winit::window::Window, _title_bar: TitleBar) {}
+
+    pub fn pointer() -> Option<PhysicalPosition<i32>> {
+        None
+    }
+
+    pub fn mouse_held() -> bool {
+        false
+    }
+
+    pub fn window_below(
+        _window: &winit::window::Window,
+        _point: PhysicalPosition<i32>,
+    ) -> Option<WindowId> {
+        None
+    }
 
     pub fn fetch(_url: &str, _to: &mut dyn io::Write) -> io::Result<()> {
         Err(io::Error::other("updates are only for Windows"))

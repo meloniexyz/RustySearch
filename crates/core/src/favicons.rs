@@ -117,6 +117,18 @@ impl Favicons {
         self.loaded.borrow_mut().insert(name, Some(texture));
     }
 
+    /// Reads the picture of a site again when it is next needed, as another window got a new one.
+    pub fn forget(&self, url: &str) {
+        if let Some(name) = file_name(url) {
+            self.loaded.borrow_mut().remove(&name);
+        }
+    }
+
+    /// Looks again for the pictures that were not there, as another window got some.
+    pub fn forget_missing(&self) {
+        self.loaded.borrow_mut().retain(|_, icon| icon.is_some());
+    }
+
     /// Deletes the pictures of all other sites.
     pub fn keep_only<'a>(&self, urls: impl Iterator<Item = &'a str>) {
         let wanted: HashSet<String> = urls.filter_map(file_name).collect();

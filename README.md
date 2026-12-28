@@ -22,6 +22,9 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 
 - Tabs in the title bar that you can drag into any order, one address bar for addresses and searches, and
   a sidebar for bookmarks
+- Pull a tab away from the others to give it a window of its own, and drop it on the tabs of another
+  window to put it there. The page goes along without loading again
+- Tabs across the top, or in a list at the side if you pick that in Settings
 - Suggests open tabs, bookmarks and visited pages while you type an address, and finishes the names of
   sites you visit. The list of pages stays on your PC, and Settings can turn it off or clear it
 - Remembers how far you zoomed each site. Ctrl with the wheel, plus or minus zooms, and a click on the
@@ -50,7 +53,8 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
   videos. Plain video files are a different matter and do not need them.
 - Switching engine reloads every tab, so text typed into a form is lost.
 - Some sites tie a sign-in to the browser it was made in, and will ask you to sign in again.
-- Standing still, asking pages for no animations, muting tabs, site icons and opening links in the background need WebView2.
+- Standing still, asking pages for no animations, muting tabs, site icons, more than one window
+  and opening links in the background need WebView2.
 - A sleeping tab loses its back and forward history.
 - A page that stands still gets no new messages until you open it. Set sleeping to Never to let
   background tabs run.
