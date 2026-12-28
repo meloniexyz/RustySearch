@@ -26,14 +26,14 @@ jobs:
         run: |
           git worktree add ../before 78da32a
           cargo build --locked --release --manifest-path ../before/Cargo.toml --target-dir target/old
-          New-Item -ItemType Directory target/before | Out-Null
+          New-Item -Force -ItemType Directory target/before | Out-Null
           Copy-Item target/old/release/rustysearch.exe target/before/
       - run: cargo build --locked --release
       - name: Get the rest
         shell: pwsh
         run: |
           ./scripts/get-ublock.ps1 -Output target/release/ublock
-          Copy-Item target/release/ublock target/before/ublock -Recurse
+          Copy-Item target/release/ublock target/before -Recurse -Force
           Invoke-WebRequest 'https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe' -OutFile "$env:RUNNER_TEMP\brave.exe"
           Start-Process "$env:RUNNER_TEMP\brave.exe" -Wait
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
@@ -46,7 +46,6 @@ jobs:
           Get-Process rustysearch, brave -ErrorAction SilentlyContinue | Stop-Process -Force
           $browsers = [ordered]@{
             'This version' = 'target/release/rustysearch.exe'
-            'Early' = 'target/release/rustysearch.exe'
             'Before' = 'target/before/rustysearch.exe'
             Brave = $brave
           }

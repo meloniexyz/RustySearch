@@ -33,7 +33,6 @@ function Open-Browser($Browser) {
     $env:RUSTYSEARCH_DATA = $Browser.Data
     $env:RUSTYSEARCH_INSTANCE = "opening-$($Browser.Name -replace '\W')"
     $env:RUST_LOG = 'info'
-    $env:RUSTYSEARCH_TRY = if ($Browser.Name -match 'early') { '1' } else { $null }
     $log = @{}
     if ($Browser.Own) { $log.RedirectStandardError = $Browser.Log }
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -94,7 +93,7 @@ foreach ($browser in $all) {
 }
 foreach ($browser in $all | Where-Object { $_.Steps.Count }) {
     $lines += '', "$($browser.Name), counted from the start of its program:", ''
-    foreach ($step in $browser.Steps.Keys) { $lines += "- $(Get-Median $browser.Steps[$step]) $step ($($browser.Steps[$step].Count) times)" }
+    foreach ($step in $browser.Steps.Keys) { $lines += "- $(Get-Median $browser.Steps[$step]) $step" }
 }
 $lines | Set-Content "$Output\opening.md"
 $lines
