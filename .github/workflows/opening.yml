@@ -19,25 +19,38 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           foreach ($n in 'now', 'before') { gh run download 52243871634 -R $env:GITHUB_REPOSITORY -n $n -D program/$n }
-          Copy-Item program/before program/noext -Recurse
-          Remove-Item program/noext/ublock -Recurse
-          $s = Get-Content scripts/measure-opening.ps1 -Raw
-          $s = $s.Replace("    `$env:RUST_LOG = 'info'", "    `$env:RUST_LOG = 'info'`n    `$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = @{ Quiet = '--disable-background-networking --disable-component-update --disable-sync --no-first-run --disable-domain-reliability'; InGpu = '--in-process-gpu' }[`$Browser.Name]")
-          Set-Content scripts/measure-opening.ps1 $s
-          Select-String ADDITIONAL scripts/measure-opening.ps1
-          Invoke-WebRequest 'https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe' -OutFile "$env:RUNNER_TEMP\brave.exe"
-          Start-Process "$env:RUNNER_TEMP\brave.exe" -Wait
+          @'
+          import json, pathlib, shutil
+          root = pathlib.Path('program')
+          def variant(name, change):
+              shutil.copytree(root / 'before', root / name)
+              path = root / name / 'ublock' / 'manifest.json'
+              manifest = json.loads(path.read_text(encoding='utf-8'))
+              change(manifest)
+              path.write_text(json.dumps(manifest), encoding='utf-8')
+          def bare(m):
+              for key in list(m):
+                  if key not in ('name', 'version', 'manifest_version', 'default_locale', 'description'): del m[key]
+          def rules(m): del m['background']
+          def trim(m):
+              d = m['declarative_net_request']
+              d['rule_resources'] = [r for r in d['rule_resources'] if r['enabled']]
+          def norules(m):
+              for r in m['declarative_net_request']['rule_resources']: r['enabled'] = False
+              del m['background']
+          variant('bare', bare); variant('rules', rules); variant('trim', trim); variant('norules', norules)
+          shutil.copytree(root / 'before', root / 'noext')
+          shutil.rmtree(root / 'noext' / 'ublock')
+          '@ | Set-Content make.py
+          python make.py
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
           Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
-          $brave = "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe" |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
-          Get-Process brave -ErrorAction SilentlyContinue | Stop-Process -Force
           $browsers = [ordered]@{
-            Now = 'program/now/rustysearch.exe'
-            Before = 'program/before/rustysearch.exe'
+            Full = 'program/before/rustysearch.exe'
             NoExt = 'program/noext/rustysearch.exe'
-            Quiet = 'program/before/rustysearch.exe'
-            InGpu = 'program/before/rustysearch.exe'
-            Brave = $brave
+            Bare = 'program/bare/rustysearch.exe'
+            NoRules = 'program/norules/rustysearch.exe'
+            Rules = 'program/rules/rustysearch.exe'
+            Trim = 'program/trim/rustysearch.exe'
           }
           ./scripts/measure-opening.ps1 -Browsers $browsers -Output try -Openings 20
