@@ -13,55 +13,73 @@ permissions:
   contents: read
 
 jobs:
-  speed:
-    name: Speed and memory, round ${{ matrix.round }}
+  build:
     runs-on: windows-2022
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        # Each round is on a machine of its own, and compares every browser there.
-        round: [1, 2]
-    env:
-      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release
-      - name: Get uBlock Origin Lite, the newest release, Brave and the newest WebView2
+      - run: cargo test --locked
+      - shell: pwsh
+        run: ./scripts/get-ublock.ps1 -Output target/release/ublock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
+  memory:
+    name: Memory, ${{ matrix.group }}, round ${{ matrix.round }}
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+        group: [rest, flags]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: program
+          path: new
+      - name: Get the newest release and the newest WebView2
         shell: pwsh
         run: |
-          ./scripts/get-ublock.ps1 -Output target/release/ublock
           gh release download --pattern RustySearchSetup.exe --dir $env:RUNNER_TEMP
           Start-Process "$env:RUNNER_TEMP\RustySearchSetup.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
-          Invoke-WebRequest 'https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe' -OutFile "$env:RUNNER_TEMP\brave.exe"
-          Start-Process "$env:RUNNER_TEMP\brave.exe" -Wait
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
           Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
+          Get-Process rustysearch -ErrorAction SilentlyContinue | Stop-Process -Force
       - name: Measure
         shell: pwsh
         run: |
-          $brave = "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe" |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
-          "Brave $((Get-Item $brave).VersionInfo.ProductVersion)"
-          Get-Process rustysearch, brave -ErrorAction SilentlyContinue | Stop-Process -Force
-          $browsers = [ordered]@{
-            'This version' = 'target/release/rustysearch.exe'
-            'This version, low-end mode' = 'target/release/rustysearch.exe'
-            'Newest release' = "$env:LOCALAPPDATA\Programs\RustySearch\rustysearch.exe"
-            Brave = $brave
+          $new = 'new/rustysearch.exe'
+          if ('${{ matrix.group }}' -eq 'rest') {
+            $variants = [ordered]@{
+              Release = @{ Program = "$env:LOCALAPPDATA\Programs\RustySearch\rustysearch.exe" }
+              New = @{ Program = $new }
+              Low = @{ Program = $new; Environment = @{ RUSTYSEARCH_TRY_REST = 'low' } }
+              Pulse = @{ Program = $new; Environment = @{ RUSTYSEARCH_TRY_REST = 'pulse' } }
+            }
+          } else {
+            $variants = [ordered]@{
+              New = @{ Program = $new }
+              Sites = @{ Program = $new; Environment = @{ RUSTYSEARCH_TRY_FLAGS = '--process-per-site' } }
+              Spare = @{ Program = $new; Environment = @{ RUSTYSEARCH_TRY_FLAGS = '--disable-features=SpareRendererForSitePerProcess' } }
+              Scripts = @{ Program = $new; Environment = @{ RUSTYSEARCH_TRY_FLAGS = '--js-flags=--optimize-for-size' } }
+              Unblocked = @{ Program = $new; Settings = @{ block_ads = $false } }
+            }
           }
           if (${{ matrix.round }} -eq 2) {
-            # The other way around, in case the machine gets slower or faster.
             $turned = [ordered]@{}
-            foreach ($name in @($browsers.Keys)[-1..-4]) { $turned[$name] = $browsers[$name] }
-            $browsers = $turned
+            foreach ($name in @($variants.Keys)[-1..-$variants.Count]) { $turned[$name] = $variants[$name] }
+            $variants = $turned
           }
-          # Low-end mode opens in the same way.
-          $openings = [ordered]@{}
-          foreach ($name in $browsers.Keys) { if ($name -notmatch 'low-end') { $openings[$name] = $browsers[$name] } }
-          ./scripts/measure-opening.ps1 -Browsers $openings -Output try/opening
-          ./scripts/measure-speed.ps1 -Browsers $browsers -Output try
-          Get-Content try/opening/opening.md | Add-Content $env:GITHUB_STEP_SUMMARY
-          '' | Add-Content $env:GITHUB_STEP_SUMMARY
-          Get-Content try/speed.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          $minimized = if ('${{ matrix.group }}' -eq 'rest') { 330 } else { 30 }
+          ./scripts/measure-memory.ps1 -Variants $variants -Output try -MinimizedSeconds $minimized
+          Get-Content try/memory.md | Add-Content $env:GITHUB_STEP_SUMMARY

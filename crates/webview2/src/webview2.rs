@@ -327,6 +327,21 @@ impl Engine for WebView2 {
         });
     }
 
+    fn rest(&mut self, tab: TabId) {
+        let Ok(way) = std::env::var("RUSTYSEARCH_TRY_REST") else {
+            return;
+        };
+        self.with_page(tab, "let the page rest", |page| unsafe {
+            log::info!("tab {tab} rests: {way}");
+            let webview = page.webview.cast::<ICoreWebView2_19>()?;
+            webview.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)?;
+            if way == "pulse" {
+                webview.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)?;
+            }
+            Ok(())
+        });
+    }
+
     fn navigate(&mut self, tab: TabId, url: &str) {
         if let Some(Page::Starting(start)) = self.0.pages.borrow_mut().get_mut(&tab) {
             *start = Start::Url(url.to_owned());
@@ -638,6 +653,9 @@ impl Inner {
         let options = CoreWebView2EnvironmentOptions::default();
         let result = unsafe {
             options.set_are_browser_extensions_enabled(true);
+            if let Ok(flags) = std::env::var("RUSTYSEARCH_TRY_FLAGS") {
+                options.set_additional_browser_arguments(flags);
+            }
             CreateCoreWebView2EnvironmentWithOptions(
                 PCWSTR::null(),
                 &HSTRING::from(self.data.as_path()),

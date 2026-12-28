@@ -304,6 +304,7 @@ struct BrowserWindow {
     tab_menu: Option<TabId>,
     page_fullscreen: bool,
     minimized: bool,
+    rest_at: Option<Instant>,
     notice: Option<String>,
 
     east_asian_font: bool,
@@ -931,6 +932,7 @@ impl BrowserWindow {
             tab_menu: None,
             page_fullscreen: false,
             minimized: false,
+            rest_at: None,
             notice: None,
             east_asian_font: false,
             title: String::new(),
@@ -1733,6 +1735,7 @@ impl BrowserWindow {
         }
         if page != self.shown {
             self.shown = page;
+            self.rest_at = Some(Instant::now() + Duration::from_secs(90));
             shared.engine.show(window, page);
             // Keys like Space and Ctrl+F are meant for the new page from now on.
             if page.is_some() {
@@ -1888,6 +1891,12 @@ impl BrowserWindow {
                 self.put_to_sleep(shared, id);
             }
         }
+        if self.rest_at.is_some_and(|time| time <= now) {
+            self.rest_at = None;
+            if let Some(tab) = self.shown {
+                shared.engine.rest(tab);
+            }
+        }
         if shared.settings.pauses_tabs() {
             for id in self.tabs.restless(now) {
                 shared.engine.pause(id);
@@ -1908,6 +1917,7 @@ impl BrowserWindow {
     fn next_timer(&self, settings: &Settings, now: Instant) -> Option<Instant> {
         [
             self.repaint_at,
+            self.rest_at,
             settings
                 .sleep_delay()
                 .and_then(|after| self.tabs.next_sleep(after)),
