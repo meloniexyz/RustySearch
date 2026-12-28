@@ -25,7 +25,7 @@ use crate::reading::{self, Command, Shown};
 use crate::store::{
     Bookmark, SavedWindow, SavedWindows, Session, Settings, Store, Theme, WindowPlace,
 };
-use crate::tabs::{Tab, Tabs};
+use crate::tabs::Tabs;
 use crate::theme::{self, Palette};
 use crate::ui::{self, Action, Editing, View};
 use crate::update::{self, Installer, Status, Updater};
@@ -50,8 +50,9 @@ const HANDOVER_WAIT_MS: u32 = 15_000;
 pub type MakeParts =
     Box<dyn FnOnce(&ActiveEventLoop, Rc<Window>, Waker, &Store) -> Result<Parts, String>>;
 
-/// Runs the browser until the user closes it or switches engine.
-pub fn run(kind: EngineKind, make: MakeParts) {
+/// Runs the browser until the user closes it or switches engine. If a page will show right away,
+/// `start_ahead` runs first, for an engine that can start without a window.
+pub fn run(kind: EngineKind, start_ahead: impl FnOnce(&Store), make: MakeParts) {
     opening::note("started");
     let args = Args::parse(std::env::args().skip(1));
     let store = match Store::open() {
@@ -99,6 +100,9 @@ pub fn run(kind: EngineKind, make: MakeParts) {
 
     opening::note("checked");
     let event_loop = EventLoop::new().expect("the event loop starts once");
+    if starts_with_page(&args, &store.settings(), &store.session()) {
+        start_ahead(&store);
+    }
     let waker = Waker::new(event_loop.create_proxy());
     let mut app = App {
         kind,
@@ -349,7 +353,7 @@ impl Browser {
         engine.import_cookies(cookies::take(&store, app.kind));
 
         // A switch always brings the tabs along, whatever the setting says.
-        let all = settings.restore_tabs || app.args.switched || app.args.tabs;
+        let all = restores_all(&app.args, &settings);
         let saved = saved_windows(store.session(), all, new_painter.is_some());
         let mut tabs = Tabs::restore(saved.first);
         if !all && !tabs.active().is_blank() {
@@ -369,16 +373,6 @@ impl Browser {
             }
         }
 
-        let zoom = store.zoom();
-        // Opening a link or switching engine has a page to show, so the setup waits.
-        let welcome = !settings.welcomed && !app.args.switched && app.args.url.is_none();
-        // WebView2 takes longer to start than everything below, and can do so in the meantime. Servo
-        // needs to know the size of the page first, which the first drawing works out.
-        if app.kind == EngineKind::WebView2 && !welcome && !tabs.active().is_blank() {
-            wake(engine.as_mut(), &zoom, window.id(), tabs.active_mut());
-            opening::note("asked for the page");
-        }
-
         let updater = Updater::new(&store, app.waker.clone());
         let update_check_at = (updater.is_some() && settings.auto_update)
             .then(|| Instant::now() + FIRST_UPDATE_CHECK);
@@ -388,7 +382,7 @@ impl Browser {
             kind: app.kind,
             bookmarks: store.bookmarks(),
             history: store.history(),
-            zoom,
+            zoom: store.zoom(),
             store,
             settings,
             leaving: None,
@@ -407,7 +401,8 @@ impl Browser {
         let asleep = first.tabs.iter().map(|tab| tab.url.as_str());
         let asleep = asleep.chain(others.map(|tab| tab.url.as_str()));
         first.favicons.fetch(asleep, app.waker.clone());
-        if welcome {
+        // Opening a link or switching engine has a page to show, so the setup waits.
+        if starts_with_setup(&app.args, &shared.settings) {
             first.editing.welcome = Some(Welcome::new(import::find_installed()));
         }
 
@@ -1659,8 +1654,16 @@ impl BrowserWindow {
         if page.is_some() {
             tab.paused = false;
         }
-        if page.is_some() && !tab.awake {
-            wake(shared.engine.as_mut(), &shared.zoom, window, tab);
+        if let Some(id) = page
+            && !tab.awake
+        {
+            tab.awake = true;
+            tab.crashed = false;
+            shared.engine.open(window, id, &tab.url);
+            shared.engine.set_zoom(id, shared.zoom.get(&tab.url));
+            if tab.muted {
+                shared.engine.set_muted(id, true);
+            }
         }
         if page != self.shown {
             self.shown = page;
@@ -1898,6 +1901,22 @@ fn create_window(
     Ok(Rc::new(window))
 }
 
+fn restores_all(args: &Args, settings: &Settings) -> bool {
+    settings.restore_tabs || args.switched || args.tabs
+}
+
+fn starts_with_setup(args: &Args, settings: &Settings) -> bool {
+    !settings.welcomed && !args.switched && args.url.is_none()
+}
+
+/// Whether there is a page to show as soon as the window opens, instead of a new tab or the setup.
+fn starts_with_page(args: &Args, settings: &Settings, saved: &SavedWindows) -> bool {
+    let active = saved.first.tabs.get(saved.first.active);
+    let page_active = active.is_some_and(|tab| !tab.url.is_empty());
+    !starts_with_setup(args, settings)
+        && (args.url.is_some() || restores_all(args, settings) && page_active)
+}
+
 /// Picks what comes back at the start: everything, or else only the pinned tabs. They all go into the
 /// first window if there can be no others.
 fn saved_windows(mut saved: SavedWindows, all: bool, several: bool) -> SavedWindows {
@@ -1924,17 +1943,6 @@ fn saved_windows(mut saved: SavedWindows, all: bool, several: bool) -> SavedWind
         first.tabs.sort_by_key(|tab| !tab.pinned);
     }
     saved
-}
-
-/// Gives a tab a live page.
-fn wake(engine: &mut dyn Engine, zoom: &Zoom, window: WindowId, tab: &mut Tab) {
-    tab.awake = true;
-    tab.crashed = false;
-    engine.open(window, tab.id, &tab.url);
-    engine.set_zoom(tab.id, zoom.get(&tab.url));
-    if tab.muted {
-        engine.set_muted(tab.id, true);
-    }
 }
 
 /// Marks a tab as having no live page.
@@ -2003,6 +2011,32 @@ fn to_pixels(rect: egui::Rect, scale: f32) -> PageRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_whether_a_page_comes_first() {
+        let session = |json: &str| serde_json::from_str::<SavedWindows>(json).unwrap();
+        let page = session(
+            r#"{"tabs":[{"title":"","url":""},{"title":"","url":"https://example.com"}],"active":1}"#,
+        );
+        let blank = session(
+            r#"{"tabs":[{"title":"","url":""},{"title":"","url":"https://example.com"}],"active":0}"#,
+        );
+        let settings = |welcomed, restore_tabs| Settings {
+            welcomed,
+            restore_tabs,
+            ..Settings::default()
+        };
+        let link = Args {
+            url: Some("example.com".into()),
+            ..Args::default()
+        };
+        let none = Args::default();
+        assert!(starts_with_page(&none, &settings(true, true), &page));
+        assert!(!starts_with_page(&none, &settings(true, true), &blank));
+        assert!(!starts_with_page(&none, &settings(true, false), &page));
+        assert!(!starts_with_page(&none, &settings(false, true), &page));
+        assert!(starts_with_page(&link, &settings(false, false), &blank));
+    }
 
     #[test]
     fn a_dragged_tab_follows_the_screen() {

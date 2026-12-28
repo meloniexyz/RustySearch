@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::ahead::{Ahead, Created, Spare, create_environment};
 use rustysearch_core::opening;
 use rustysearch_core::{
     Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, Shown, TabId,
@@ -21,11 +22,10 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionEnableCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
     ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
-    FindStartCompletedHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-    GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
+    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
@@ -46,9 +46,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_OBJECT_HIDE, GA_ROOTOWNER, GetAncestor, GetForegroundWindow,
-    IsWindowVisible, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_QS_POSTMESSAGE, PM_REMOVE,
-    PeekMessageW, QS_POSTMESSAGE, SetForegroundWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    EVENT_OBJECT_HIDE, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, HWND_MESSAGE,
+    IsWindowVisible, OBJID_WINDOW, SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, PWSTR, Result, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -81,9 +80,6 @@ const BACKGROUND_CLICK: &str = "rustysearch:background";
 const STARTED: &str = "rustysearch:started";
 const DRAWN: &str = "rustysearch:drawn";
 const CLICK_TIME: Duration = Duration::from_secs(2);
-
-/// How long the window may wait for WebView2 to answer before it goes on.
-const ENVIRONMENT_LIMIT: Duration = Duration::from_millis(100);
 
 /// Larger site icons are not worth their memory.
 const ICON_LIMIT: usize = 1024 * 1024;
@@ -165,6 +161,8 @@ struct Inner {
     data: PathBuf,
     environment: RefCell<Option<ICoreWebView2Environment>>,
     environment_requested: Cell<bool>,
+    /// For the first page, if WebView2 was started ahead of the window.
+    spare: RefCell<Option<Rc<Spare>>>,
     pages: RefCell<HashMap<TabId, Page>>,
     popups: RefCell<HashMap<u64, Popup>>,
     next_popup: Cell<u64>,
@@ -188,15 +186,22 @@ struct Inner {
 pub struct WebView2(Rc<Inner>);
 
 impl WebView2 {
-    pub fn new(window: &Window, waker: Waker, data: PathBuf) -> std::result::Result<Self, String> {
+    pub fn new(
+        window: &Window,
+        waker: Waker,
+        data: PathBuf,
+        ahead: Option<Ahead>,
+    ) -> std::result::Result<Self, String> {
         let pane = Pane::new(window)?;
+        let (environment, spare) = ahead.map(|ahead| (ahead.environment, ahead.spare)).unzip();
         let inner = Rc::new(Inner {
             panes: RefCell::new(HashMap::from([(window.id(), pane)])),
             homes: RefCell::default(),
             waker,
             data,
-            environment: RefCell::default(),
+            environment: RefCell::new(environment),
             environment_requested: Cell::new(false),
+            spare: RefCell::new(spare),
             pages: RefCell::default(),
             popups: RefCell::default(),
             next_popup: Cell::new(1),
@@ -641,47 +646,10 @@ impl Inner {
                 Ok(())
             },
         ));
-        let options = CoreWebView2EnvironmentOptions::default();
-        let result = unsafe {
-            options.set_are_browser_extensions_enabled(true);
-            CreateCoreWebView2EnvironmentWithOptions(
-                PCWSTR::null(),
-                &HSTRING::from(self.data.as_path()),
-                &ICoreWebView2EnvironmentOptions::from(options),
-                &handler,
-            )
-        };
+        let result = create_environment(&self.data, &handler);
         if let Err(error) = result {
             self.environment_requested.set(false);
             self.fail(&error);
-        }
-        self.wait_for_environment();
-    }
-
-    /// The answer comes as a message to this thread, almost at once. Taking it here lets WebView2 start
-    /// its processes while the window is still being drawn, and not only after that.
-    fn wait_for_environment(&self) {
-        let started = Instant::now();
-        while self.environment_requested.get() {
-            let left = ENVIRONMENT_LIMIT.saturating_sub(started.elapsed());
-            if left.is_zero() {
-                // It comes in the usual way then.
-                return;
-            }
-            unsafe {
-                // Only what was posted: winit cannot draw a window while it is busy with another event.
-                let mut message = MSG::default();
-                while self.environment_requested.get()
-                    && PeekMessageW(&mut message, None, 0, 0, PM_REMOVE | PM_QS_POSTMESSAGE)
-                        .as_bool()
-                {
-                    let _ = TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
-                if self.environment_requested.get() {
-                    MsgWaitForMultipleObjects(None, false, left.as_millis() as u32, QS_POSTMESSAGE);
-                }
-            }
         }
     }
 
@@ -690,33 +658,43 @@ impl Inner {
         let Some(parent) = home.or_else(|| self.any_window()) else {
             return;
         };
+        let spare = self.spare.take();
+        let parent = if spare.is_some() {
+            HWND_MESSAGE
+        } else {
+            parent
+        };
         let inner = self.clone();
         let owner = environment.clone();
-        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
-            move |result, controller| {
-                match (result, controller) {
-                    (Ok(()), Some(controller)) => {
-                        if let Err(error) = inner.page_ready(tab, parent, controller) {
-                            inner.fail(&error);
-                        }
+        let created: Created = Box::new(move |result, controller| {
+            match (result, controller) {
+                (Ok(()), Some(controller)) => {
+                    if let Err(error) = inner.page_ready(tab, parent, controller) {
+                        inner.fail(&error);
                     }
-                    (Err(error), _) => {
-                        // Its window may have closed in the meantime, with or without the tab.
-                        let waiting =
-                            matches!(inner.pages.borrow().get(&tab), Some(Page::Starting(_)));
-                        let moved = inner.home(tab).is_some_and(|pane| pane.handle != parent);
-                        match (waiting, moved) {
-                            (true, true) => inner.create_page(&owner, tab),
-                            (true, false) => inner.fail(&error),
-                            (false, _) => log::debug!("tab {tab} closed too soon: {error}"),
-                        }
-                    }
-                    (Ok(()), None) => inner.fail(&windows::core::Error::empty()),
                 }
-                Ok(())
+                (Err(error), _) => {
+                    // Its window may have closed in the meantime, with or without the tab.
+                    let waiting = matches!(inner.pages.borrow().get(&tab), Some(Page::Starting(_)));
+                    let moved = inner.home(tab).is_some_and(|pane| pane.handle != parent);
+                    match (waiting, moved) {
+                        (true, true) => inner.create_page(&owner, tab),
+                        (true, false) => inner.fail(&error),
+                        (false, _) => log::debug!("tab {tab} closed too soon: {error}"),
+                    }
+                }
+                (Ok(()), None) => inner.fail(&windows::core::Error::empty()),
+            }
+            Ok(())
+        });
+        let result = match spare {
+            Some(spare) => spare.take(created),
+            None => unsafe {
+                let handler = CreateCoreWebView2ControllerCompletedHandler::create(created);
+                environment.CreateCoreWebView2Controller(parent, &handler)
             },
-        ));
-        if let Err(error) = unsafe { environment.CreateCoreWebView2Controller(parent, &handler) } {
+        };
+        if let Err(error) = result {
             self.fail(&error);
         }
     }
@@ -748,6 +726,11 @@ impl Inner {
             && home.handle != parent
         {
             unsafe { page.controller.SetParentWindow(home.handle)? };
+        }
+        if let Ok(controller) = page.controller.cast::<ICoreWebView2Controller3>() {
+            let mut scale = 0.0;
+            unsafe { controller.RasterizationScale(&mut scale)? };
+            log::info!("the page has the scale {scale}");
         }
         report("set the theme", self.apply_theme(&page));
         if self.reduce_motion.get() {
@@ -1164,7 +1147,18 @@ impl Inner {
                 test.Close()
             });
         }
+        self.drop_spare();
         self.environment.replace(None);
+    }
+
+    /// Closes the spare controller if no page took it.
+    fn drop_spare(&self) {
+        if let Some(spare) = self.spare.take() {
+            let closed = spare.take(Box::new(|_, controller| {
+                controller.map_or(Ok(()), |controller| unsafe { controller.Close() })
+            }));
+            report("close the spare page", closed);
+        }
     }
 
     fn export_from(self: &Rc<Self>, page: &OpenPage) {
