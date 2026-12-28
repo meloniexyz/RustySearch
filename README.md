@@ -105,6 +105,9 @@ needs LLVM and GStreamer, and the first build takes an hour or more. The steps a
 use with many tabs. The [Speed workflow](.github/workflows/speed.yml) runs it for this version, the newest
 release and Brave on GitHub's machines, and puts a table in its summary.
 
+`scripts/measure-opening.ps1` looks closer at the opening alone. Browsers take turns, and it lists what
+RustySearch spends the time on. `RUST_LOG=info` shows those steps for a single start.
+
 ## Releasing
 
 Raise `version` in [`Cargo.toml`](Cargo.toml) and merge to `main`. The build then publishes the installer
