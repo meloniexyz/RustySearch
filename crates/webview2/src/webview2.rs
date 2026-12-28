@@ -450,10 +450,7 @@ impl Engine for WebView2 {
     fn focus_page(&mut self, window: WindowId) {
         self.0.change_pane(window, |pane| pane.focus_wanted = true);
         if let Some(tab) = self.0.shown(window) {
-            self.with_page(tab, "focus the page", |page| unsafe {
-                page.controller
-                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
-            });
+            self.with_page(tab, "focus the page", |page| self.0.give_focus(tab, page));
         }
     }
 
@@ -532,6 +529,11 @@ impl Engine for WebView2 {
         event: &winit::event::WindowEvent,
         _over_page: bool,
     ) -> bool {
+        if let winit::event::WindowEvent::Focused(true) = event
+            && let Some(tab) = self.0.shown(window)
+        {
+            self.with_page(tab, "focus the page", |page| self.0.give_focus(tab, page));
+        }
         // Menus and tooltips inside the page need to know that the window moved.
         if let winit::event::WindowEvent::Moved(_) = event
             && let Some(tab) = self.0.shown(window)
@@ -818,16 +820,25 @@ impl Inner {
             },
             Start::Nothing => {}
         }
-        if self
-            .home(tab)
-            .is_some_and(|pane| pane.shown == Some(tab) && pane.focus_wanted)
-        {
-            unsafe {
-                page.controller
-                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?
-            };
+        self.give_focus(tab, page)
+    }
+
+    /// Gives a page the keyboard if its window wants that. This would also bring the window to the
+    /// front, so a page behind another one of our windows waits until its own window is used.
+    fn give_focus(&self, tab: TabId, page: &OpenPage) -> Result<()> {
+        let home = self.home(tab);
+        let Some(home) = home.filter(|pane| pane.shown == Some(tab) && pane.focus_wanted) else {
+            return Ok(());
+        };
+        unsafe {
+            let front = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER);
+            let ours = |pane: &Pane| pane.handle == front;
+            if front != home.handle && self.panes.borrow().values().any(ours) {
+                return Ok(());
+            }
+            page.controller
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
         }
-        Ok(())
     }
 
     /// Finds the ad blocker in the profile, or adds it. WebView2 remembers it, and forgets it again

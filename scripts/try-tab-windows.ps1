@@ -34,6 +34,9 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
     [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w, int which);
+    public static IntPtr At(int x, int y) { return GetAncestor(WindowFromPoint(new Point { X = x, Y = y }), 2); }
     public static IntPtr[] All() {
         var found = new List<IntPtr>();
         var next = IntPtr.Zero;
@@ -99,7 +102,10 @@ function Drag($FromX, $FromY, $ToX, $ToY, $Picture) {
         Start-Sleep -Milliseconds 50
     }
     Start-Sleep -Milliseconds 500
-    if ($Picture) { Save-Screen $Picture }
+    if ($Picture) {
+        Save-Screen $Picture
+        if ([Win]::At($ToX, $ToY) -ne (Get-Counter)) { throw 'the window of the held tab is behind another one' }
+    }
     [Win]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
     Start-Sleep 1
 }
@@ -176,6 +182,15 @@ try {
         $null = $browser.Handle
         Wait-Until 'both windows come back' { [Win]::All().Count -eq 2 }
         Wait-Until 'their pages open' { (Get-Counter) -and ([Win]::All() | Where-Object { [Win]::Title($_) -like 'Example Domain - *' }) }
+        # The page is light, and nothing else in these windows is.
+        Wait-Until 'the page in the other window is drawn' {
+            $other = [Win]::All() | Where-Object { [Win]::Title($_) -like 'Example Domain - *' }
+            $null = [Win]::SetForegroundWindow($other)
+            $corner = Get-Corner $other
+            $image = New-Object Drawing.Bitmap 1, 1
+            [Drawing.Graphics]::FromImage($image).CopyFromScreen($corner.X + 700, $corner.Y + 450, 0, 0, $image.Size)
+            $image.GetPixel(0, 0).GetBrightness() -gt 0.8
+        }
         Save-Screen "$name-again"
 
         # Closing one window leaves the other, and closing that one ends RustySearch.
