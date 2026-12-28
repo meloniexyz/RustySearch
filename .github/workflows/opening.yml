@@ -10,8 +10,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: before, ref: 78da32a }
-          - { name: uncovered, ref: 9f70ad4 }
+          - { name: before, ref: 78da32ad0a5396bc31bd660caea675b4364c2ece }
+          - { name: uncovered, ref: 9f70ad48adc479bb5227915b0b37d47572026e69 }
           - { name: now, ref: "" }
     steps:
       - uses: actions/checkout@v4
