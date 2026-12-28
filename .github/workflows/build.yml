@@ -27,6 +27,10 @@ jobs:
       - name: Use the window without a title bar
         shell: pwsh
         run: ./scripts/try-window.ps1 -Program target/release/rustysearch.exe -Output try/window
+      - name: Temporary, look for the flash before the tab windows
+        shell: pwsh
+        continue-on-error: true
+        run: ./scripts/try-opening.ps1 -Program target/release/rustysearch.exe -Output try/opening-before
       - name: Give tabs their own windows
         shell: pwsh
         run: ./scripts/try-tab-windows.ps1 -Program target/release/rustysearch.exe -Output try/tab-windows

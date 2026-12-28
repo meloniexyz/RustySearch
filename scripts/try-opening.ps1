@@ -11,6 +11,7 @@ $env:RUSTYSEARCH_DATA = Join-Path $Output 'data'
 New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
 Set-Content "$env:RUSTYSEARCH_DATA\settings.json" '{"welcomed":true}'
 
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
 using System;
 using System.Collections.Generic;
@@ -94,6 +95,14 @@ function Test-Opening($What, $Port, $Place, [bool]$White) {
     Set-Content "$env:RUSTYSEARCH_DATA\session.json" "{`"tabs`":[{`"title`":`"Page`",`"url`":`"http://127.0.0.1:$Port/`"}],`"active`":0}"
     Remove-Item "$env:RUSTYSEARCH_DATA\window.json" -ErrorAction SilentlyContinue
     if ($Place) { Set-Content "$env:RUSTYSEARCH_DATA\window.json" $Place }
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+    [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+    "Behind it: $($image.GetPixel($screen.Width / 2, $screen.Height * 3 / 4).Name)"
+    $small = New-Object Drawing.Bitmap $image, 480, ([int](480 * $screen.Height / $screen.Width))
+    $file = New-Object IO.MemoryStream
+    $small.Save($file, [Drawing.Imaging.ImageFormat]::Png)
+    "PICTURE $([Convert]::ToBase64String($file.ToArray()))"
     $browser = Start-Process $Program -PassThru -RedirectStandardError "$Output\log.txt"
     $null = $browser.Handle
     try {
