@@ -601,21 +601,26 @@ mod imp {
                 return;
             }
         }
-        // winit shows a window to maximise it, and hides it again if it should not be seen yet. So it
-        // stays out of sight in another way, until [`uncover_window`].
-        if place.maximized && cloak(handle, true) {
+    }
+
+    /// Keeps the window out of sight until [`uncover_window`], but shown as far as Windows can tell.
+    /// Windows throws away what is drawn in a hidden window, and shows it white at first.
+    pub fn cover_window(window: &winit::window::Window, place: Option<WindowPlace>) {
+        if handle(window).is_some_and(|handle| cloak(handle, true)) {
             window.set_visible(true);
-            window.set_maximized(true);
+            if place.is_some_and(|place| place.maximized) {
+                window.set_maximized(true);
+            }
         }
     }
 
     /// Shows the window, now that something is drawn in it.
     pub fn uncover_window(window: &winit::window::Window, place: Option<WindowPlace>) {
         window.set_visible(true);
-        if let Some(handle) = handle(window)
-            && place.is_some_and(|place| place.maximized)
-        {
+        if place.is_some_and(|place| place.maximized) {
             window.set_maximized(true);
+        }
+        if let Some(handle) = handle(window) {
             cloak(handle, false);
         }
     }
@@ -821,6 +826,8 @@ mod imp {
     }
 
     pub fn place_window(_window: &winit::window::Window, _place: WindowPlace) {}
+
+    pub fn cover_window(_window: &winit::window::Window, _place: Option<WindowPlace>) {}
 
     pub fn uncover_window(window: &winit::window::Window, _place: Option<WindowPlace>) {
         window.set_visible(true);
