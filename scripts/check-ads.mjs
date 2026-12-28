@@ -63,7 +63,7 @@ socket.onmessage = ({ data }) => {
     if (AD_HOSTS.test(host)) asked.set(request, host);
   }
   // The ad blocker answers some requests itself, with a script that does nothing.
-  const own = params?.response?.url.startsWith("chrome-extension:");
+  const own = params?.response?.url?.startsWith("chrome-extension:");
   if (method === "Network.responseReceived" && asked.has(request) && own) blocked++;
   if (method === "Network.responseReceived" && asked.has(request) && !own) {
     const host = asked.get(request);
