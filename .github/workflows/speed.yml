@@ -57,5 +57,11 @@ jobs:
             foreach ($name in @($browsers.Keys)[-1..-4]) { $turned[$name] = $browsers[$name] }
             $browsers = $turned
           }
+          # Low-end mode opens in the same way.
+          $openings = [ordered]@{}
+          foreach ($name in $browsers.Keys) { if ($name -notmatch 'low-end') { $openings[$name] = $browsers[$name] } }
+          ./scripts/measure-opening.ps1 -Browsers $openings -Output try/opening
           ./scripts/measure-speed.ps1 -Browsers $browsers -Output try
+          Get-Content try/opening/opening.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          '' | Add-Content $env:GITHUB_STEP_SUMMARY
           Get-Content try/speed.md | Add-Content $env:GITHUB_STEP_SUMMARY
