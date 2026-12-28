@@ -39,6 +39,12 @@ const FRAME: Duration = Duration::from_millis(16);
 /// The least time between two drawings, however fast the screen is.
 const SHORTEST_FRAME: Duration = Duration::from_millis(2);
 const MEMORY_REFRESH: Duration = Duration::from_secs(2);
+/// How often to compare the memory in use with the limit.
+const MEMORY_CHECK: Duration = Duration::from_secs(30);
+/// How long to wait for the memory of a tab that was put to sleep before looking again.
+const MEMORY_FREED: Duration = Duration::from_secs(2);
+/// The memory limit leaves a tab alone for this long, as people often go right back.
+const MEMORY_GRACE: Duration = Duration::from_secs(60);
 /// When to look for updates: soon, but not while the first pages load, and then now and again.
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(30);
 const UPDATE_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
@@ -262,6 +268,7 @@ struct Shared {
     /// The update to install once this is closed, which takes a click on its button.
     install: Option<Installer>,
     update_check_at: Option<Instant>,
+    memory_check_at: Instant,
     other_installed: bool,
     save_at: Option<Instant>,
 
@@ -379,6 +386,7 @@ impl Browser {
             update: None,
             install: None,
             update_check_at,
+            memory_check_at: Instant::now(),
             updater,
             other_installed: launch::program(app.kind.other()).is_some(),
             save_at: None,
@@ -741,6 +749,9 @@ impl Browser {
         for window in &mut self.windows {
             window.run_timers(&mut self.shared, now);
         }
+        if self.next_memory_check().is_some_and(|time| time <= now) {
+            self.keep_memory_limit(now);
+        }
         if self.shared.save_at.is_some_and(|time| time <= now) {
             self.save_now();
         }
@@ -760,6 +771,42 @@ impl Browser {
         }
     }
 
+    /// When to look at the memory limit again. `None` while no tab could be put to sleep for it.
+    fn next_memory_check(&self) -> Option<Instant> {
+        self.shared.settings.memory_limit()?;
+        let quiet = self
+            .windows
+            .iter()
+            .filter_map(|window| window.tabs.quietest());
+        let (since, _) = quiet.min()?;
+        Some(self.shared.memory_check_at.max(since + MEMORY_GRACE))
+    }
+
+    /// Puts the background tab that was left first to sleep if RustySearch takes too much memory.
+    fn keep_memory_limit(&mut self, now: Instant) {
+        self.shared.memory_check_at = now + MEMORY_CHECK;
+        let Some(limit) = self.shared.settings.memory_limit() else {
+            return;
+        };
+        let Some(used) = platform::memory_usage().filter(|used| *used > limit) else {
+            return;
+        };
+        let quietest = |window: &BrowserWindow| window.tabs.quietest();
+        let Some(window) = self
+            .windows
+            .iter_mut()
+            .filter(|window| quietest(window).is_some())
+            .min_by_key(|window| quietest(window))
+        else {
+            return;
+        };
+        if let Some((_, id)) = quietest(window) {
+            log::info!("tab {id} sleeps early, at {} MB", used / (1024 * 1024));
+            window.put_to_sleep(&mut self.shared, id);
+            self.shared.memory_check_at = now + MEMORY_FREED;
+        }
+    }
+
     /// When to wake up next. `None` means only for events.
     fn next_timer(&self, now: Instant) -> Option<Instant> {
         let shared = &self.shared;
@@ -768,6 +815,7 @@ impl Browser {
         [
             shared.save_at,
             shared.update_check_at,
+            self.next_memory_check(),
             shared.leaving.as_ref().map(|leaving| leaving.deadline),
         ]
         .into_iter()
@@ -1806,9 +1854,7 @@ impl BrowserWindow {
         }
         if let Some(sleep_after) = shared.settings.sleep_delay() {
             for id in self.tabs.sleepy(now, sleep_after) {
-                shared.engine.close(id);
-                put_down(&mut self.tabs, id);
-                self.window.request_redraw();
+                self.put_to_sleep(shared, id);
             }
         }
         if let Some(pause_after) = shared.settings.pause_delay() {
@@ -1819,6 +1865,12 @@ impl BrowserWindow {
                 }
             }
         }
+    }
+
+    fn put_to_sleep(&mut self, shared: &mut Shared, id: TabId) {
+        shared.engine.close(id);
+        put_down(&mut self.tabs, id);
+        self.window.request_redraw();
     }
 
     /// When [`Self::run_timers`] has something to do again.
