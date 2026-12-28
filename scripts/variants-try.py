@@ -10,7 +10,18 @@ def empty(u, *globs):
         for f in found: f.write_text('')
 def noscriptlets(u): empty(u, S + 'scriptlet/*/*.js')
 def nocss(u): empty(u, S + 'specific/*.js', 'js/scripting/css-specific.js', 'js/scripting/css-api.js', 'js/scripting/isolated-api.js')
-def light(u): subprocess.run(['node', 'scripts/lighten-try.mjs', str(u)], check=True)
+def light(u): subprocess.run(['node', 'scripts/lighten-try.mjs', str(u), 'plain'], check=True)
+def hashed(u): subprocess.run(['node', 'scripts/lighten-try.mjs', str(u), 'hashed'], check=True)
+def inert(u):
+    # The same amount of text, but nothing to run.
+    for f in u.glob(S + 'scriptlet/*/*.js'):
+        f.write_text('void ' + chr(39) + 'x' * f.stat().st_size + chr(39) + ';')
+def nomatch(u):
+    # Loaded by the browser, never put into a page.
+    p = u / 'js/scripting-manager.js'; s = p.read_text(encoding='utf-8')
+    a = '        normalizeMatches(directive.matches);'
+    assert s.count(a) == 1
+    p.write_text(s.replace(a, "        directive.matches = [ 'https://nothing.invalid/*' ];"), encoding='utf-8', newline='\n')
 def late(u):
     p = u / 'js/background.js'; s = p.read_text(encoding='utf-8')
     a = '    if ( process.wakeupRun === false ) {\n        await startSession();'
@@ -22,6 +33,4 @@ def late(u):
         }
         await startSession();""")
     p.write_text(s, encoding='utf-8', newline='\n')
-make('late', late); make('light', light); make('noscriptlets', noscriptlets); make('nocss', nocss)
-make('least', noscriptlets, nocss, late)
-make('noext', lambda u: shutil.rmtree(u))
+for name, change in dict(small=light, hashed=hashed, inert=inert, nomatch=nomatch, noscriptlets=noscriptlets).items(): make(name, change)
