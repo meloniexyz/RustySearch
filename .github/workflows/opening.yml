@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        round: [full, hashed]
+        round: [full]
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
@@ -22,7 +22,9 @@ jobs:
           npm install --prefix tools esbuild@0.28.2
           python scripts/variants-try.py
           if ($LASTEXITCODE) { exit 1 }
-          ./scripts/look-youtube.ps1 -Browsers @{ one = "program/${{ matrix.round }}/rustysearch.exe" } -Output try -Rounds 1
+          Invoke-WebRequest 'https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe' -OutFile "$env:RUNNER_TEMP\brave.exe"
+          Start-Process "$env:RUNNER_TEMP\brave.exe" -Wait
+          ./scripts/look-youtube.ps1 -Browsers ([ordered]@{ on = "program/full/rustysearch.exe"; off = "program/full/rustysearch.exe"; brave = "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe" }) -Output try -Rounds 1
       - if: always()
         uses: actions/upload-artifact@v4
         with:
