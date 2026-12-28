@@ -9,13 +9,13 @@ use std::sync::Arc;
 use egui_glow::CallbackFn;
 use euclid::{Point2D, Rect, Scale, Size2D};
 use rustysearch_core::{
-    Cookie, Engine, EngineKind, Event, PageRect, Shortcut, TabId, Waker, blocklist,
+    Cookie, Engine, EngineKind, Event, PageRect, Shortcut, Shown, TabId, Waker, blocklist,
 };
 use servo::user_contents::UserStyleSheet;
 use servo::{
     AuthenticationRequest, CompositionEvent, CompositionState, CreateNewWebViewRequest, Cursor,
     DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, FilePicker, ImeEvent,
-    InputEvent, LoadStatus, MediaSessionEvent, MediaSessionPlaybackState, MouseButton,
+    InputEvent, JSValue, LoadStatus, MediaSessionEvent, MediaSessionPlaybackState, MouseButton,
     MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, Opts,
     PermissionRequest, Preferences, Servo, ServoBuilder, Theme, UserContentManager,
     WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
@@ -362,6 +362,21 @@ impl Engine for ServoEngine {
         }
     }
 
+    fn run_reading(&mut self, tab: TabId, script: &str) {
+        let Some(webview) = self.tab(tab) else {
+            return;
+        };
+        let state = self.state.clone();
+        webview.evaluate_javascript(script, move |answer| match answer {
+            Ok(JSValue::String(answer)) => {
+                if let Some(shown) = Shown::from_answer(&answer) {
+                    state.send(Event::Reading(tab, shown));
+                }
+            }
+            answer => log::error!("could not run reading mode: {answer:?}"),
+        });
+    }
+
     fn show(&mut self, tab: Option<TabId>) {
         let before = self.shown();
         self.state.shown.set(tab);
@@ -596,6 +611,9 @@ impl WebViewDelegate for State {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if matches!(status, LoadStatus::Started) {
+            self.report(&webview, |tab| Event::Reading(tab, Shown::Page));
+        }
         let loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
         self.report(&webview, |tab| Event::Loading(tab, loading));
     }

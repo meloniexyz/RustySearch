@@ -14,6 +14,8 @@ pub struct Tab {
     pub forward: bool,
     pub audio: bool,
     pub muted: bool,
+    /// Whether only the article of the page is shown.
+    pub reading: bool,
     /// Pinned tabs come first, show only their icon, and always come back.
     pub pinned: bool,
     /// Whether the engine holds a live page for this tab.
@@ -151,6 +153,7 @@ impl Tabs {
                 forward: false,
                 audio: false,
                 muted: false,
+                reading: false,
                 pinned: false,
                 opener,
                 awake: false,

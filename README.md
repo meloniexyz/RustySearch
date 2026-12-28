@@ -26,6 +26,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
   sites you visit. The list of pages stays on your PC, and Settings can turn it off or clear it
 - Remembers how far you zoomed each site. Ctrl with the wheel, plus or minus zooms, and a click on the
   number next to the address bar goes back
+- Reading mode shows just the article of a page, in the colours of your theme. Escape brings the page back
 - A right-click menu on tabs to pin, duplicate, mute or close them. Pinned tabs show only their icon
   and always come back, and a click on the speaker mutes a tab
 - Middle-click or Ctrl+click opens a link in the background, next to its page
@@ -71,6 +72,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 | Ctrl+F | Find text in the page (WebView2) |
 | Ctrl+J | Downloads (WebView2) |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom in, zoom out, usual size |
+| F9 | Reading mode on or off |
 | F11 | Full screen |
 
 ## Building
@@ -119,5 +121,9 @@ under the GPLv3. The installer puts an unchanged copy of it, with its licence, i
 Everything is saved in `%LOCALAPPDATA%\RustySearch`. When you switch engine, cookies pass through a file
 that is encrypted for your Windows account and deleted as soon as it has been read. Servo itself keeps
 its cookies in a plain file in that folder.
+
+Reading mode finds the article with Mozilla's
+[Readability](https://github.com/mozilla/readability), in `crates/core/src/reading`, which is under the
+Apache License 2.0.
 
 `crates/servo/src/keyutils.rs` comes from Servo and is under the Mozilla Public License 2.0.
