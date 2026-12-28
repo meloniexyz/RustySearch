@@ -1070,6 +1070,7 @@ impl BrowserWindow {
                 let minimized = size.width == 0 || size.height == 0;
                 if minimized != self.minimized {
                     self.minimized = minimized;
+                    self.tabs.set_minimized(minimized);
                     self.show_active_page(shared);
                 }
             }
@@ -1887,8 +1888,8 @@ impl BrowserWindow {
                 self.put_to_sleep(shared, id);
             }
         }
-        if let Some(pause_after) = shared.settings.pause_delay() {
-            for id in self.tabs.restless(now, pause_after) {
+        if shared.settings.pauses_tabs() {
+            for id in self.tabs.restless(now) {
                 shared.engine.pause(id);
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.paused = true;
@@ -1911,8 +1912,9 @@ impl BrowserWindow {
                 .sleep_delay()
                 .and_then(|after| self.tabs.next_sleep(after)),
             settings
-                .pause_delay()
-                .and_then(|after| self.tabs.next_pause(after)),
+                .pauses_tabs()
+                .then(|| self.tabs.next_pause())
+                .flatten(),
             // A little after the refresh is due, so that a pending redraw is not asked for twice.
             self.settings_open
                 .then(|| self.memory_at.max(now + Duration::from_millis(100))),

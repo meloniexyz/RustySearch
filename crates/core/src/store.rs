@@ -160,11 +160,9 @@ impl Settings {
         (self.memory_limit > 0).then(|| u64::from(self.memory_limit) * 1024 * 1024)
     }
 
-    /// How long a tab stays in the background before its page stands still. `None` means forever, for
-    /// people who want their tabs to go on.
-    pub fn pause_delay(&self) -> Option<Duration> {
-        let seconds = if self.low_end { 15 } else { 60 };
-        self.sleep_delay().map(|_| Duration::from_secs(seconds))
+    /// Whether pages that nobody sees may stand still. Not for people who want their tabs to go on.
+    pub fn pauses_tabs(&self) -> bool {
+        self.sleep_delay().is_some()
     }
 }
 
@@ -375,8 +373,8 @@ mod tests {
             sleep_after: 0,
             ..Settings::default()
         };
-        assert_eq!(awake.pause_delay(), None);
-        assert!(Settings::default().pause_delay().is_some());
+        assert!(!awake.pauses_tabs());
+        assert!(Settings::default().pauses_tabs());
     }
 
     #[test]

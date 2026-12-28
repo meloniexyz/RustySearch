@@ -55,7 +55,17 @@ pub struct Tabs {
     list: Vec<Tab>,
     active: usize,
     closed: Vec<SavedTab>,
+    /// Whether the window is minimised, so that nobody sees the active tab either.
+    minimized: bool,
 }
+
+/// How long a tab stays in the background before its page stands still.
+const PAUSE: Duration = Duration::from_secs(15);
+/// The same for a page that still loads, and for the one that opened the tab in front: a sign-in window
+/// answers to that.
+const PATIENT_PAUSE: Duration = Duration::from_secs(60);
+/// The same for the active tab of a minimised window, which may be busy with something for its user.
+const MINIMIZED_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 const REMEMBERED_CLOSED_TABS: usize = 20;
 
@@ -65,6 +75,7 @@ impl Tabs {
             list: Vec::new(),
             active: 0,
             closed: Vec::new(),
+            minimized: false,
         };
         for saved in session.tabs {
             let id = tabs.insert(usize::MAX, saved.url, None);
@@ -85,6 +96,7 @@ impl Tabs {
             list: vec![tab],
             active: 0,
             closed: Vec::new(),
+            minimized: false,
         }
     }
 
@@ -336,28 +348,51 @@ impl Tabs {
             .min()
     }
 
-    /// Background tabs that have been idle for `after`, and whose pages still run.
-    pub fn restless(&self, now: Instant, after: Duration) -> Vec<TabId> {
-        self.running()
-            .filter(|tab| now.duration_since(tab.hidden_since) >= after)
-            .map(|tab| tab.id)
+    /// Tells whether the window is minimised, which hides the active tab too.
+    pub fn set_minimized(&mut self, minimized: bool) {
+        self.minimized = minimized;
+        self.active_mut().hidden_since = Instant::now();
+    }
+
+    /// Pages that nobody has seen for long enough to make them stand still.
+    pub fn restless(&self, now: Instant) -> Vec<TabId> {
+        self.pauses()
+            .filter(|(at, _)| *at <= now)
+            .map(|(_, id)| id)
             .collect()
     }
 
     /// When the next page will be due to stand still.
-    pub fn next_pause(&self, after: Duration) -> Option<Instant> {
-        self.running().map(|tab| tab.hidden_since + after).min()
+    pub fn next_pause(&self) -> Option<Instant> {
+        self.pauses().map(|(at, _)| at).min()
     }
 
-    fn running(&self) -> impl Iterator<Item = &Tab> {
-        self.candidates().filter(|tab| !tab.paused)
+    /// When each page that still runs is due to stand still.
+    fn pauses(&self) -> impl Iterator<Item = (Instant, TabId)> {
+        let active = self.active();
+        self.quiet()
+            .filter(|tab| !tab.paused && (self.minimized || tab.id != active.id))
+            .map(|tab| {
+                let after = if tab.id == active.id {
+                    MINIMIZED_PAUSE
+                } else if tab.loading || active.opener == Some(tab.id) {
+                    PATIENT_PAUSE
+                } else {
+                    PAUSE
+                };
+                (tab.hidden_since + after, tab.id)
+            })
     }
 
     fn candidates(&self) -> impl Iterator<Item = &Tab> {
         let active = self.active().id;
+        self.quiet().filter(move |tab| tab.id != active)
+    }
+
+    fn quiet(&self) -> impl Iterator<Item = &Tab> {
         self.list
             .iter()
-            .filter(move |tab| tab.awake && !tab.audio && !tab.downloading && tab.id != active)
+            .filter(|tab| tab.awake && !tab.audio && !tab.downloading)
     }
 
     /// Restarts the idle clock, for a tab that has just gone quiet or finished a download.
@@ -579,15 +614,45 @@ mod tests {
         let mut tabs = three();
         let first = tabs.list[0].id;
         tabs.list[0].awake = true;
-        let later = Instant::now() + Duration::from_secs(60);
-        let after = Duration::from_secs(30);
-        assert_eq!(tabs.restless(later, after), [first]);
+        let later = Instant::now() + PAUSE;
+        assert_eq!(tabs.restless(later), [first]);
         tabs.list[0].paused = true;
-        assert!(tabs.restless(later, after).is_empty());
-        assert_eq!(tabs.next_pause(after), None);
-        assert_eq!(tabs.sleepy(later, after), [first], "it still goes to sleep");
+        assert!(tabs.restless(later).is_empty());
+        assert_eq!(tabs.next_pause(), None);
+        assert_eq!(tabs.sleepy(later, PAUSE), [first], "it still goes to sleep");
         tabs.touch(first);
-        assert_eq!(tabs.restless(later, after), [first]);
+        assert_eq!(tabs.restless(later + PAUSE), [first]);
+    }
+
+    #[test]
+    fn a_page_that_is_needed_is_paused_later() {
+        let mut tabs = three();
+        let first = tabs.list[0].id;
+        tabs.list[0].awake = true;
+        tabs.list[0].loading = true;
+        let start = Instant::now();
+        assert!(tabs.restless(start + PAUSE).is_empty(), "it loads");
+        assert_eq!(tabs.restless(start + PATIENT_PAUSE), [first]);
+        tabs.list[0].loading = false;
+        tabs.open_from(first, "sign-in".into(), true);
+        let start = Instant::now();
+        assert!(tabs.restless(start + PAUSE).is_empty(), "it waits for one");
+        assert_eq!(tabs.restless(start + PATIENT_PAUSE), [first]);
+    }
+
+    #[test]
+    fn the_active_page_is_paused_in_a_minimised_window() {
+        let mut tabs = three();
+        let active = tabs.active().id;
+        tabs.active_mut().awake = true;
+        let later = Instant::now() + 2 * MINIMIZED_PAUSE;
+        assert_eq!(tabs.next_pause(), None);
+        tabs.set_minimized(true);
+        assert!(tabs.restless(Instant::now() + PATIENT_PAUSE).is_empty());
+        assert_eq!(tabs.restless(later), [active]);
+        assert!(tabs.sleepy(later, PAUSE).is_empty(), "it keeps its page");
+        tabs.set_minimized(false);
+        assert_eq!(tabs.next_pause(), None);
     }
 
     #[test]
