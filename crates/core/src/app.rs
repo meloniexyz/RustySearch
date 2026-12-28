@@ -1885,12 +1885,15 @@ fn create_window(
     let window = event_loop
         .create_window(attributes)
         .map_err(|error| error.to_string())?;
+    opening::note("window: created");
     platform::remove_title_bar(&window);
+    opening::note("window: title bar");
     if let Some(place) = place {
         platform::place_window(&window, place);
     }
     // Before anything is made that draws in it, or a maximised window would be white at first.
     platform::cover_window(&window, place);
+    opening::note("window: covered");
     platform::set_window_icon(&window, settings.app_icon.resource());
     Ok(Rc::new(window))
 }

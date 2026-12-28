@@ -785,10 +785,15 @@ impl Inner {
         self.load_blocker(&page);
         let inner = self.clone();
         let webview = page.webview.clone();
+        let mut start = Some(start);
+        let early = std::env::var_os("RUSTYSEARCH_TRY").is_some();
+        let early_start = if early { start.take() } else { None };
+        let first_page = page.clone();
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
             move |result, _| {
                 report("add the scripts", result);
                 opening::note("added the scripts");
+                let Some(start) = start else { return Ok(()) };
                 // The tab may have been closed in the meantime.
                 match inner.page(tab) {
                     Some(page) => inner.open_first(tab, &page, start),
@@ -796,7 +801,11 @@ impl Inner {
                 }
             },
         ));
-        unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(SCRIPTS), &handler) }
+        unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(SCRIPTS), &handler)? };
+        match early_start {
+            Some(start) => self.open_first(tab, &first_page, start),
+            None => Ok(()),
+        }
     }
 
     fn watch_windows(&self, page: &OpenPage) -> Result<()> {
@@ -1325,7 +1334,10 @@ impl Inner {
                         Some(Ok(message)) if message == BACKGROUND_CLICK => {
                             inner.background_click.set(Some(Instant::now()));
                         }
-                        Some(Ok(message)) if message == STARTED => tells_when_drawn.set(true),
+                        Some(Ok(message)) if message == STARTED => {
+                            opening::note("the scripts run");
+                            tells_when_drawn.set(true)
+                        }
                         Some(Ok(message)) if message == DRAWN => {
                             opening::note("drew the page");
                             report(

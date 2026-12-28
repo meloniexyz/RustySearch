@@ -21,21 +21,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: opening
-      - name: Build the version from before
-        shell: pwsh
-        run: |
-          git worktree add ../before 78da32a
-          cargo build --locked --release --manifest-path ../before/Cargo.toml --target-dir target/old
-          New-Item -ItemType Directory target/before | Out-Null
-          Copy-Item target/old/release/rustysearch.exe target/before/
       - run: cargo build --locked --release
       - name: Get the rest
         shell: pwsh
         run: |
           ./scripts/get-ublock.ps1 -Output target/release/ublock
-          Copy-Item target/release/ublock target/before/ublock -Recurse
-          Invoke-WebRequest 'https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe' -OutFile "$env:RUNNER_TEMP\brave.exe"
-          Start-Process "$env:RUNNER_TEMP\brave.exe" -Wait
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
           Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
       - name: Measure
@@ -46,8 +36,7 @@ jobs:
           Get-Process rustysearch, brave -ErrorAction SilentlyContinue | Stop-Process -Force
           $browsers = [ordered]@{
             'This version' = 'target/release/rustysearch.exe'
-            'Before' = 'target/before/rustysearch.exe'
-            Brave = $brave
+            'Early' = 'target/release/rustysearch.exe'
           }
-          ./scripts/measure-opening.ps1 -Browsers $browsers -Output try
+          ./scripts/measure-opening.ps1 -Browsers $browsers -Output try -Openings 25
           Get-Content try/opening.md | Add-Content $env:GITHUB_STEP_SUMMARY
