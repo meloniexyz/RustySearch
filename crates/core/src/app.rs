@@ -324,11 +324,8 @@ impl Browser {
     fn new(event_loop: &ActiveEventLoop, app: &App, make: MakeParts) -> Result<Self, String> {
         let store = app.store.clone();
         let settings = store.settings();
-        let window = create_window(event_loop, &settings)?;
         let place = store.window();
-        if let Some(place) = place {
-            platform::place_window(&window, place);
-        }
+        let window = create_window(event_loop, &settings, place)?;
         // An update makes the shortcuts anew, without an icon of their own. Windows then goes on showing
         // the picture it once kept for the program, which can be one of an older version.
         set_shortcut_icon(settings.app_icon);
@@ -405,11 +402,8 @@ impl Browser {
         browser.windows[0].open(&mut browser.shared, place);
         for other in saved.others {
             let tabs = Tabs::restore(other.session.clone());
-            match browser.new_window(event_loop, tabs) {
+            match browser.new_window(event_loop, tabs, other.place) {
                 Ok(mut window) => {
-                    if let Some(place) = other.place {
-                        platform::place_window(&window.window, place);
-                    }
                     window.open(&mut browser.shared, other.place);
                     browser.windows.push(window);
                 }
@@ -432,10 +426,11 @@ impl Browser {
         &mut self,
         event_loop: &ActiveEventLoop,
         tabs: Tabs,
+        place: Option<WindowPlace>,
     ) -> Result<BrowserWindow, String> {
         let new_painter = self.shared.new_painter.as_ref();
         let new_painter = new_painter.ok_or("this engine has only one window")?;
-        let window = create_window(event_loop, &self.shared.settings)?;
+        let window = create_window(event_loop, &self.shared.settings, place)?;
         let painter = new_painter(window.clone())?;
         self.shared.engine.add_window(&window);
         self.shared.windows += 1;
@@ -604,7 +599,7 @@ impl Browser {
             bottom: place.bottom + 40,
             maximized: false,
         });
-        let mut new = match self.new_window(event_loop, Tabs::restore(Session::default())) {
+        let mut new = match self.new_window(event_loop, Tabs::restore(Session::default()), place) {
             Ok(new) => new,
             Err(error) => {
                 log::error!("could not open another window: {error}");
@@ -625,9 +620,6 @@ impl Browser {
         let title = tab.title.clone();
         new.tabs = Tabs::of(tab);
         new.need_font_for(&title);
-        if let Some(place) = place {
-            platform::place_window(&new.window, place);
-        }
         let point = grip.map(|grip| ui::held_at(self.shared.settings.vertical_tabs, grip));
         if let Some(point) = point {
             new.move_under_pointer(point);
@@ -876,7 +868,6 @@ impl BrowserWindow {
 
     /// Shows the window with its page.
     fn open(&mut self, shared: &mut Shared, place: Option<WindowPlace>) {
-        platform::cover_window(&self.window, place);
         // The first frame works out where the page goes, so it has to come before the page.
         self.draw(shared);
         self.show_active_page(shared);
@@ -1791,7 +1782,11 @@ impl BrowserWindow {
 }
 
 /// Makes a window that is seen after its first frame, so that it never flashes white.
-fn create_window(event_loop: &ActiveEventLoop, settings: &Settings) -> Result<Rc<Window>, String> {
+fn create_window(
+    event_loop: &ActiveEventLoop,
+    settings: &Settings,
+    place: Option<WindowPlace>,
+) -> Result<Rc<Window>, String> {
     let attributes = Window::default_attributes()
         .with_title("RustySearch")
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
@@ -1807,6 +1802,11 @@ fn create_window(event_loop: &ActiveEventLoop, settings: &Settings) -> Result<Rc
         .create_window(attributes)
         .map_err(|error| error.to_string())?;
     platform::remove_title_bar(&window);
+    if let Some(place) = place {
+        platform::place_window(&window, place);
+    }
+    // Before anything is made that draws in it, or a maximised window would be white at first.
+    platform::cover_window(&window, place);
     platform::set_window_icon(&window, settings.app_icon.resource());
     Ok(Rc::new(window))
 }
