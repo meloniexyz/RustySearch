@@ -90,6 +90,19 @@ public static class Opening {
 '@
 $null = [Opening]::SetProcessDPIAware()
 
+# Covers the desktop, which can be white itself and is still seen for a moment when a window appears.
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$cover = New-Object Windows.Forms.Form -Property @{
+    FormBorderStyle = 'None'
+    StartPosition = 'Manual'
+    ShowInTaskbar = $false
+    BackColor = [Drawing.Color]::Black
+    Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+}
+$cover.Show()
+[Windows.Forms.Application]::DoEvents()
+Start-Sleep 1
+
 function Test-Opening($What, $Port, $Place, [bool]$White) {
     Set-Content "$env:RUSTYSEARCH_DATA\session.json" "{`"tabs`":[{`"title`":`"Page`",`"url`":`"http://127.0.0.1:$Port/`"}],`"active`":0}"
     Remove-Item "$env:RUSTYSEARCH_DATA\window.json" -ErrorAction SilentlyContinue
@@ -98,6 +111,7 @@ function Test-Opening($What, $Port, $Place, [bool]$White) {
     $null = $browser.Handle
     try {
         $seen = [Opening]::Watch(8)
+        [Windows.Forms.Application]::DoEvents()
         "${What}: $($seen -join ', ')"
         $null = [Opening]::PostMessage([Opening]::Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
         if (-not $browser.WaitForExit(10000)) { throw "$What did not close" }
@@ -128,5 +142,6 @@ try {
     foreach ($try in 1..5) { Test-Opening "A page that fails, try $try" 59999 $normal $false }
 }
 finally {
+    $cover.Close()
     Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
 }
