@@ -1,4 +1,5 @@
-# Starts the packaged Servo program and checks that it draws a page and closes cleanly.
+# Starts the packaged Servo program and checks that it draws a page, shows an article in reading mode,
+# and closes cleanly.
 param(
     [Parameter(Mandatory)][string]$Program,
     [Parameter(Mandatory)][string]$Output
@@ -24,6 +25,28 @@ try {
 
     $browser.Refresh()
     "The page was drawn. Servo uses {0:N0} MB private" -f ($browser.PrivateMemorySize64 / 1MB)
+
+    function Wait-Request($Path) {
+        for ($attempt = 0; $attempt -lt 60; $attempt++) {
+            if (Select-String -Path "$Output\server.txt" -Pattern "GET $Path " -Quiet) { return "The page asked for $Path" }
+            Start-Sleep -Milliseconds 500
+        }
+        $browser.Kill()
+        throw "the page never asked for $Path"
+    }
+    # A second copy hands its address over to the first one.
+    $second = Start-Process $Program -PassThru -ArgumentList '--engine', 'servo', 'http://127.0.0.1:9334/article.html'
+    if (-not $second.WaitForExit(20000)) { $second.Kill(); $browser.Kill(); throw 'the second copy did not hand over its address' }
+    Wait-Request '/article.html'
+    Start-Sleep 3
+    $shell = New-Object -ComObject WScript.Shell
+    $null = $shell.AppActivate($browser.Id)
+    Start-Sleep 1
+    $shell.SendKeys('{F9}')
+    Wait-Request '/now-reading'
+    $shell.SendKeys('{ESC}')
+    Wait-Request '/now-page'
+
     $null = $browser.CloseMainWindow()
     if (-not $browser.WaitForExit(20000)) { $browser.Kill(); throw 'the program did not close' }
     if ($browser.ExitCode -ne 0) { throw 'the program closed with code 0x{0:X8}' -f $browser.ExitCode }

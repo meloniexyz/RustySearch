@@ -17,6 +17,7 @@ pub enum Icon {
     Sound,
     Muted,
     Folder,
+    Article,
     Minimize,
     Maximize,
     Restore,
@@ -105,6 +106,12 @@ impl Icon {
                     (3.5, 5.5),
                 ]);
                 line(&[(5.5, 3.5), (12.5, 3.5), (12.5, 10.5)]);
+            }
+            Self::Article => {
+                line(&[(3.0, 3.5), (13.0, 3.5)]);
+                line(&[(3.0, 6.5), (13.0, 6.5)]);
+                line(&[(3.0, 9.5), (13.0, 9.5)]);
+                line(&[(3.0, 12.5), (9.0, 12.5)]);
             }
             Self::Folder => {
                 line(&[

@@ -74,6 +74,7 @@ pub enum Action {
     Reload,
     Stop,
     ResetZoom,
+    ToggleReading,
     ToggleBookmark,
     RemoveBookmark(String),
     ShowSettings(bool),
@@ -1151,6 +1152,20 @@ fn toolbar(
             if icon_button(ui, palette, icon, label, !tab.is_blank()).clicked() {
                 actions.push(Action::ToggleBookmark);
             }
+            let label = if tab.reading {
+                "Show the whole page"
+            } else {
+                "Reading mode"
+            };
+            let (_, rect) = ui.allocate_space(vec2(32.0, 32.0));
+            if tab.reading {
+                ui.painter()
+                    .rect_filled(rect, 6.0, palette.accent.gamma_multiply(0.3));
+            }
+            let button = icon_button_at(ui, palette, rect, Icon::Article, label, view.shows_page());
+            if button.on_hover_text(format!("{label} (F9)")).clicked() {
+                actions.push(Action::ToggleReading);
+            }
             if view.zoom != zoom::USUAL && view.shows_page() {
                 let label = format!("{}%", view.zoom);
                 let button = ui.add(egui::Button::new(label).frame_when_inactive(false));
@@ -1981,8 +1996,8 @@ mod tests {
     #[test]
     fn a_click_on_the_zoom_resets_it() {
         let mut strip = Strip::new(1);
-        // Left of the settings and the star.
-        let at = pos2(900.0, TAB_STRIP_HEIGHT + 22.0);
+        // Left of the settings, the star and reading mode.
+        let at = pos2(864.0, TAB_STRIP_HEIGHT + 22.0);
         for zoom in [100, 125] {
             strip.zoom = zoom;
             strip.frame(vec![egui::Event::PointerMoved(at)]);
@@ -1998,6 +2013,30 @@ mod tests {
                 &[]
             } else {
                 &[Action::ResetZoom]
+            };
+            assert_eq!(strip.actions, expected);
+        }
+    }
+
+    #[test]
+    fn the_article_button_needs_a_page() {
+        let mut strip = Strip::new(1);
+        let at = pos2(902.0, TAB_STRIP_HEIGHT + 22.0);
+        for url in ["", "https://example.com/"] {
+            strip.tabs.active_mut().url = url.into();
+            strip.frame(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                strip.frame(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+            let expected: &[Action] = if url.is_empty() {
+                &[]
+            } else {
+                &[Action::ToggleReading]
             };
             assert_eq!(strip.actions, expected);
         }

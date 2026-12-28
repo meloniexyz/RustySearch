@@ -20,6 +20,7 @@ use crate::favicons::Favicons;
 use crate::history::History;
 use crate::launch::{self, Args};
 use crate::platform::MenuItem;
+use crate::reading::{self, Command, Shown};
 use crate::store::{
     Bookmark, SavedWindow, SavedWindows, Session, Settings, Store, Theme, WindowPlace,
 };
@@ -530,7 +531,7 @@ impl Browser {
                     }
                     Ask::Restyle(before) => {
                         for window in &self.windows {
-                            window.restyle(&before, &self.shared.settings);
+                            window.restyle(&mut self.shared, &before);
                         }
                     }
                     Ask::Redraw => self.redraw(),
@@ -795,6 +796,12 @@ impl Shared {
         self.asks.push(Ask::Restyle(Box::new(before)));
     }
 
+    fn read(&mut self, id: TabId, command: Command) {
+        let theme = self.settings.theme;
+        let script = reading::script(command, theme, &Palette::of(theme, self.settings.accent));
+        self.engine.run_reading(id, &script);
+    }
+
     fn save_bookmarks(&mut self) {
         self.store.save_bookmarks(&self.bookmarks);
         self.asks.push(Ask::Redraw);
@@ -939,9 +946,13 @@ impl BrowserWindow {
     }
 
     /// Takes on settings that changed.
-    fn restyle(&self, before: &Settings, settings: &Settings) {
+    fn restyle(&self, shared: &mut Shared, before: &Settings) {
+        let settings = shared.settings.clone();
         if (settings.theme, settings.accent) != (before.theme, before.accent) {
             theme::apply(self.egui_state.egui_ctx(), settings.theme, settings.accent);
+            for tab in self.tabs.iter().filter(|tab| tab.reading) {
+                shared.read(tab.id, Command::Recolor);
+            }
         }
         if settings.theme != before.theme {
             self.window.set_theme(Some(window_theme(settings.theme)));
@@ -991,6 +1002,9 @@ impl BrowserWindow {
                 if key.logical_key == Key::Named(NamedKey::Escape) && self.page_fullscreen {
                     shared.engine.exit_fullscreen(self.id());
                     return;
+                }
+                if key.logical_key == Key::Named(NamedKey::Escape) && !self.typing() {
+                    self.run_shortcut(shared, Shortcut::CloseReading);
                 }
                 // egui takes the focus from a text field in the next frame.
                 self.focus_return |= key.logical_key == Key::Named(NamedKey::Escape);
@@ -1052,6 +1066,7 @@ impl BrowserWindow {
             Key::Character(text) => text.to_uppercase(),
             Key::Named(NamedKey::Tab) => "Tab".into(),
             Key::Named(NamedKey::F5) => "F5".into(),
+            Key::Named(NamedKey::F9) => "F9".into(),
             Key::Named(NamedKey::F11) => "F11".into(),
             Key::Named(NamedKey::ArrowLeft) => "Left".into(),
             Key::Named(NamedKey::ArrowRight) => "Right".into(),
@@ -1193,14 +1208,18 @@ impl BrowserWindow {
 
     /// Gives the keyboard to the page, so that keys like Space work, unless someone is typing here.
     fn return_focus(&mut self, shared: &mut Shared) {
-        let typing = self.editing.wants_focus()
+        if self.shown.is_some() && !self.typing() {
+            shared.engine.focus_page(self.id());
+        }
+    }
+
+    /// Whether the interface needs the keyboard.
+    fn typing(&self) -> bool {
+        self.editing.wants_focus()
             || self
                 .egui_state
                 .egui_ctx()
-                .memory(|memory| memory.focused().is_some());
-        if self.shown.is_some() && !typing {
-            shared.engine.focus_page(self.id());
-        }
+                .memory(|memory| memory.focused().is_some())
     }
 
     fn act(&mut self, shared: &mut Shared, action: Action) {
@@ -1241,6 +1260,8 @@ impl BrowserWindow {
             }
             Action::Open(url) => self.go(shared, url),
             Action::OpenInNewTab(url) => self.open_tab(shared, url, false),
+            // The article comes after the page it was made from.
+            Action::Back if self.tabs.active().reading => shared.read(active, Command::Close),
             Action::Back => shared.engine.back(active),
             Action::Forward => shared.engine.forward(active),
             Action::Reload => {
@@ -1252,6 +1273,11 @@ impl BrowserWindow {
             }
             Action::Stop => shared.engine.stop(active),
             Action::ResetZoom => self.set_zoom(shared, active, zoom::USUAL),
+            Action::ToggleReading => {
+                if self.shown == Some(active) {
+                    shared.read(active, Command::Toggle);
+                }
+            }
             Action::ToggleBookmark => self.toggle_bookmark(shared),
             Action::RemoveBookmark(url) => {
                 shared.bookmarks.retain(|bookmark| bookmark.url != url);
@@ -1520,6 +1546,12 @@ impl BrowserWindow {
                     zoom::step(percent, shortcut == Shortcut::ZoomIn),
                 );
             }
+            Shortcut::ToggleReading => self.act(shared, Action::ToggleReading),
+            Shortcut::CloseReading => {
+                if self.tabs.active().reading && !self.page_fullscreen {
+                    shared.read(active, Command::Close);
+                }
+            }
             Shortcut::ResetZoom => self.set_zoom(shared, active, zoom::USUAL),
             Shortcut::Settings => self.act(shared, Action::ShowSettings(!self.settings_open)),
         }
@@ -1679,6 +1711,14 @@ impl BrowserWindow {
                 }
             }
             Event::Zoom(id, percent) => self.set_zoom(shared, id, percent),
+            Event::Reading(id, shown) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.reading = shown == Shown::Article;
+                }
+                if shown == Shown::NoArticle && self.shown == Some(id) {
+                    self.notice = Some("There is no article to read on this page.".into());
+                }
+            }
             Event::Popup {
                 token,
                 opener,
@@ -1851,6 +1891,7 @@ fn put_down(tabs: &mut Tabs, id: TabId) {
         tab.awake = false;
         tab.loading = false;
         tab.audio = false;
+        tab.reading = false;
         tab.back = false;
         tab.forward = false;
     }
