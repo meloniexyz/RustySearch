@@ -339,6 +339,7 @@ impl Browser {
         } = make(event_loop, window.clone(), app.waker.clone(), &store)?;
         engine.set_dark(settings.theme == Theme::Dark);
         engine.set_block_ads(settings.block_ads);
+        engine.set_reduce_motion(settings.low_end);
         engine.import_cookies(cookies::take(&store, app.kind));
 
         // A switch always brings the tabs along, whatever the setting says.
@@ -784,6 +785,9 @@ impl Shared {
         if settings.block_ads != self.settings.block_ads {
             self.engine.set_block_ads(settings.block_ads);
         }
+        if settings.low_end != self.settings.low_end {
+            self.engine.set_reduce_motion(settings.low_end);
+        }
         if settings.auto_update != self.settings.auto_update {
             self.update_check_at =
                 (self.updater.is_some() && settings.auto_update).then(Instant::now);
@@ -1053,7 +1057,7 @@ impl BrowserWindow {
         {
             // A mouse can report a thousand moves a second. The screen shows far fewer.
             if let WindowEvent::CursorMoved { .. } = event {
-                let soon = self.drawn_at + self.pause();
+                let soon = self.drawn_at + self.pause(&shared.settings);
                 self.repaint_at = Some(self.repaint_at.map_or(soon, |time| time.min(soon)));
             } else {
                 self.window.request_redraw();
@@ -1168,7 +1172,9 @@ impl BrowserWindow {
             log::debug!("drew the dragged tab in {:?}", self.drawing);
         }
         // Animations ask for the next frame at once, which would keep a processor core busy.
-        self.repaint_at = self.drawn_at.checked_add(delay.max(self.pause()));
+        self.repaint_at = self
+            .drawn_at
+            .checked_add(delay.max(self.pause(&shared.settings)));
 
         if let Some(rect) = page_rect
             && rect != self.page_rect
@@ -1197,10 +1203,15 @@ impl BrowserWindow {
     }
 
     /// How long to wait after a drawing before the next one.
-    fn pause(&self) -> Duration {
+    fn pause(&self, settings: &Settings) -> Duration {
         // A dragged tab has to keep up with the pointer, on fast screens too.
         if self.editing.dragging() {
-            drag_pause(self.screen_frame, self.drawing)
+            let frame = if settings.low_end {
+                self.screen_frame.max(FRAME)
+            } else {
+                self.screen_frame
+            };
+            drag_pause(frame, self.drawing)
         } else {
             FRAME
         }
@@ -1627,6 +1638,9 @@ impl BrowserWindow {
         let window = self.id();
         let tab = self.tabs.active_mut();
         let page = (!covered && !tab.is_blank()).then_some(tab.id);
+        if page.is_some() {
+            tab.paused = false;
+        }
         if let Some(id) = page
             && !tab.awake
         {
@@ -1702,6 +1716,12 @@ impl BrowserWindow {
             Event::Audio(id, audio) => {
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.audio = audio;
+                }
+                self.tabs.touch(id);
+            }
+            Event::Downloading(id, downloading) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.downloading = downloading;
                 }
                 self.tabs.touch(id);
             }
@@ -1784,11 +1804,19 @@ impl BrowserWindow {
         if self.settings_open && self.memory_at <= now {
             self.window.request_redraw();
         }
-        if let Some(sleep_after) = sleep_after(&shared.settings) {
+        if let Some(sleep_after) = shared.settings.sleep_delay() {
             for id in self.tabs.sleepy(now, sleep_after) {
                 shared.engine.close(id);
                 put_down(&mut self.tabs, id);
                 self.window.request_redraw();
+            }
+        }
+        if let Some(pause_after) = shared.settings.pause_delay() {
+            for id in self.tabs.restless(now, pause_after) {
+                shared.engine.pause(id);
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.paused = true;
+                }
             }
         }
     }
@@ -1797,7 +1825,12 @@ impl BrowserWindow {
     fn next_timer(&self, settings: &Settings, now: Instant) -> Option<Instant> {
         [
             self.repaint_at,
-            sleep_after(settings).and_then(|after| self.tabs.next_sleep(after)),
+            settings
+                .sleep_delay()
+                .and_then(|after| self.tabs.next_sleep(after)),
+            settings
+                .pause_delay()
+                .and_then(|after| self.tabs.next_pause(after)),
             // A little after the refresh is due, so that a pending redraw is not asked for twice.
             self.settings_open
                 .then(|| self.memory_at.max(now + Duration::from_millis(100))),
@@ -1879,16 +1912,11 @@ fn saved_windows(mut saved: SavedWindows, all: bool, several: bool) -> SavedWind
     saved
 }
 
-/// How long a tab stays awake in the background. `None` means for good.
-fn sleep_after(settings: &Settings) -> Option<Duration> {
-    let minutes = u64::from(settings.sleep_after);
-    (minutes > 0).then(|| Duration::from_secs(minutes * 60))
-}
-
 /// Marks a tab as having no live page.
 fn put_down(tabs: &mut Tabs, id: TabId) {
     if let Some(tab) = tabs.get_mut(id) {
         tab.awake = false;
+        tab.downloading = false;
         tab.loading = false;
         tab.audio = false;
         tab.reading = false;
