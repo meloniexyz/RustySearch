@@ -48,6 +48,16 @@ public static class Shown {
     [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, int message, IntPtr a, IntPtr b);
+    // Asks every window of this process to close, as its close button does.
+    public static void Close(int process) {
+        EnumWindows((window, data) => {
+            int owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == process && IsWindowVisible(window)) PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+    }
     // Waits for a window of this process that people can see, and returns how long after `since` it came.
     public static double Wait(int process, string title, Stopwatch since, int limit) {
         while (since.ElapsedMilliseconds < limit) {
@@ -87,6 +97,7 @@ function Get-Usage($Process) {
         Processor = $processor
         Memory = [math]::Round(($own | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB)
         Committed = [math]::Round(($own | Measure-Object PrivateBytes -Sum).Sum / 1MB)
+        Parts = ($own | ForEach-Object { "$($_.Name) $([math]::Round($_.WorkingSetPrivate / 1MB))" }) -join ', '
         Itself = [math]::Round(($own | Where-Object IDProcess -eq $Process.Id).WorkingSetPrivate / 1MB)
     }
 }
@@ -106,7 +117,7 @@ function Open-Browser($Browser, [string[]]$Arguments) {
 }
 function Close-Browser($Opened) {
     $ids = (Get-Usage $Opened.Process).Ids
-    $null = $Opened.Process.CloseMainWindow()
+    [Shown]::Close($Opened.Process.Id)
     if (-not $Opened.Process.WaitForExit(15000)) { 'It had to be ended.' | Out-Host }
     Start-Sleep 2
     # Only processes that this script started.
@@ -147,10 +158,12 @@ try {
             $opened = Open-Browser $browser $start
             $window += [Shown]::Wait($opened.Process.Id, $title, $opened.Clock, 60000)
             $page += [Shown]::Wait($opened.Process.Id, 'Speed start', $opened.Clock, 60000)
-            Start-Sleep 3
+            Start-Sleep 5
             if ($round -lt $Openings - 1) { Close-Browser $opened }
         }
+        Start-Sleep 10
         $one = Get-Usage $opened.Process
+        "With one tab: $($one.Parts)" | Out-Host
 
         # Each page comes to the front once, as if someone opened it to read it.
         $begin = $one
@@ -169,6 +182,7 @@ try {
         Start-Sleep 30
         $laterAfter = Get-Usage $opened.Process
         Close-Browser $opened
+        "At the end: $($laterAfter.Parts)" | Out-Host
 
         $null = $results.Add([pscustomobject][ordered]@{
             Browser = $name
