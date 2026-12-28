@@ -33,7 +33,8 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - A right-click menu on tabs to pin, duplicate, mute or close them. Pinned tabs show only their icon
   and always come back, and a click on the speaker mutes a tab
 - Middle-click or Ctrl+click opens a link in the background, next to its page
-- Can be your default browser, so that links from other apps open in it
+- Can be your default browser, so that links from other apps open in it. A bar below the address bar
+  tells you when it isn't, until you dismiss it
 - Opens where you left it, with the window at the same place and size
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Seven app icons to choose from in Settings, for the taskbar, the desktop and the Start menu

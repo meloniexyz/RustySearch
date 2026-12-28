@@ -38,6 +38,8 @@ const SIDE_MARGIN: f32 = 8.0;
 const TABS_LEFT: f32 = 8.0;
 /// How far past the tabs one of them has to be pulled to leave the window.
 const PULL_OUT: f32 = 40.0;
+/// The bar that says that another browser is the default.
+const WARNING_HEIGHT: f32 = 38.0;
 const ROW_HEIGHT: f32 = 34.0;
 /// Room for the icon and nothing else.
 const PINNED_TAB_WIDTH: f32 = 40.0;
@@ -116,6 +118,8 @@ pub struct View<'a> {
     pub maximized: bool,
     pub leaving: Option<&'a str>,
     pub notice: Option<&'a str>,
+    /// Whether to say that another browser is the default.
+    pub default_warning: bool,
     /// Not set in a copy that cannot update itself.
     pub update: Option<&'a Status>,
     pub memory: Option<u64>,
@@ -318,6 +322,17 @@ pub fn show(
             if !editing.address_focused {
                 ui.ctx().request_repaint();
             }
+        }
+        if view.default_warning {
+            Panel::top("default warning")
+                .exact_size(WARNING_HEIGHT)
+                .show_separator_line(false)
+                .frame(
+                    Frame::NONE
+                        .fill(palette.accent)
+                        .inner_margin(Margin::symmetric(10, 0)),
+                )
+                .show_inside(ui, |ui| default_warning(ui, view, palette, &mut actions));
         }
         if let Some(notice) = view.notice {
             Panel::top("notice")
@@ -1051,6 +1066,36 @@ fn site_icon(
         FontId::proportional(11.0),
         palette.text,
     );
+}
+
+fn default_warning(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action>) {
+    ui.horizontal_centered(|ui| {
+        ui.add_space(4.0);
+        ui.label(RichText::new("RustySearch isn't your default browser").color(Color32::WHITE));
+        ui.add_space(4.0);
+        let button = egui::Button::new(RichText::new("Make default").color(palette.accent))
+            .fill(Color32::WHITE)
+            .stroke(Stroke::NONE);
+        if ui.add(button).clicked() {
+            actions.push(Action::ChooseDefaultBrowser);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (_, rect) = ui.allocate_space(vec2(28.0, 28.0));
+            let button = ui.interact(rect, ui.id().with("dismiss warning"), Sense::click());
+            button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Dismiss"));
+            if button.hovered() || button.has_focus() {
+                let shade = Color32::from_white_alpha(48);
+                ui.painter().rect_filled(rect, 6.0, shade);
+            }
+            Icon::Close.paint(ui.painter(), rect, Color32::WHITE);
+            if button.clicked() {
+                actions.push(Action::Change(Settings {
+                    default_warning: false,
+                    ..view.settings.clone()
+                }));
+            }
+        });
+    });
 }
 
 fn icon_button(ui: &mut Ui, palette: Palette, icon: Icon, label: &str, enabled: bool) -> Response {
@@ -1839,6 +1884,7 @@ mod tests {
         settings: Settings,
         history: History,
         zoom: u16,
+        default_warning: bool,
         favicons: Favicons,
         actions: Vec<Action>,
         time: f64,
@@ -1862,6 +1908,7 @@ mod tests {
                 settings: Settings::default(),
                 history: History::default(),
                 zoom: 100,
+                default_warning: false,
                 favicons: Favicons::new("nowhere".into()),
                 actions: Vec::new(),
                 time: 0.0,
@@ -1893,6 +1940,7 @@ mod tests {
                 maximized: false,
                 leaving: None,
                 notice: None,
+                default_warning: self.default_warning,
                 update: None,
                 memory: None,
             };
@@ -2098,6 +2146,28 @@ mod tests {
             };
             assert_eq!(strip.actions, expected);
         }
+    }
+
+    #[test]
+    fn the_default_browser_warning_has_two_buttons() {
+        let mut strip = Strip::new(1);
+        strip.default_warning = true;
+        strip.frame(Vec::new());
+        let y = TAB_STRIP_HEIGHT + TOOLBAR_HEIGHT + WARNING_HEIGHT / 2.0;
+        for x in [320.0, 976.0] {
+            let at = pos2(x, y);
+            strip.frame(vec![egui::Event::PointerMoved(at)]);
+            strip.frame(vec![button_at(at, true)]);
+            strip.frame(vec![button_at(at, false)]);
+        }
+        let dismissed = Settings {
+            default_warning: false,
+            ..Settings::default()
+        };
+        assert_eq!(
+            strip.actions,
+            [Action::ChooseDefaultBrowser, Action::Change(dismissed)]
+        );
     }
 
     #[test]
