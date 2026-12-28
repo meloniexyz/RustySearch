@@ -1,5 +1,6 @@
 # Pulls tabs out into their own windows and drops them back, with tabs at the top and at the side. The
-# page must stay alive on the way.
+# page must stay alive on the way. It leaves other copies of RustySearch alone, and stops when somebody
+# else moves the mouse.
 param(
     [Parameter(Mandatory)][string]$Program,
     [Parameter(Mandatory)][string]$Output
@@ -8,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Output | Out-Null
 $Output = (Resolve-Path $Output).Path
 $env:RUSTYSEARCH_DATA = Join-Path $Output 'data'
+$env:RUSTYSEARCH_INSTANCE = 'tab-windows'
 $env:RUST_LOG = 'info'
 New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
 # Counts in its title, and would start again if it was loaded again.
@@ -30,11 +32,12 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, int message, IntPtr a, IntPtr b);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
     [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
     public static IntPtr[] All() {
         var found = new List<IntPtr>();
         var next = IntPtr.Zero;
-        while ((next = FindWindowEx(IntPtr.Zero, next, "RustySearchWindow", null)) != IntPtr.Zero)
+        while ((next = FindWindowEx(IntPtr.Zero, next, "RustySearchWindow.tab-windows", null)) != IntPtr.Zero)
             if (IsWindowVisible(next)) found.Add(next);
         return found.ToArray();
     }
@@ -73,15 +76,26 @@ function Get-Count($Window) {
 }
 function Get-Counter { [Win]::All() | Where-Object { (Get-Count $_) -ge 0 } | Select-Object -First 1 }
 function Get-Session { Get-Content "$env:RUSTYSEARCH_DATA\session.json" -Raw | ConvertFrom-Json }
+# Moves the mouse, unless it is not where this left it.
+function Move-Mouse($X, $Y) {
+    if ($script:mouse) {
+        $now = New-Object Win+Point
+        $null = [Win]::GetCursorPos([ref]$now)
+        if ([Math]::Abs($now.X - $mouse.X) + [Math]::Abs($now.Y - $mouse.Y) -gt 4) { throw 'somebody else moved the mouse' }
+    }
+    $null = [Win]::SetCursorPos($X, $Y)
+    $script:mouse = New-Object Win+Point
+    $null = [Win]::GetCursorPos([ref]$script:mouse)
+}
 # Holds the mouse button down at the first point, and lets go at the last one.
 function Drag($FromX, $FromY, $ToX, $ToY, $Picture) {
-    $null = [Win]::SetCursorPos($FromX, $FromY)
+    Move-Mouse $FromX $FromY
     Start-Sleep -Milliseconds 300
     [Win]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 100
     $steps = 30
     for ($step = 1; $step -le $steps; $step++) {
-        $null = [Win]::SetCursorPos($FromX + ($ToX - $FromX) * $step / $steps, $FromY + ($ToY - $FromY) * $step / $steps)
+        Move-Mouse ($FromX + ($ToX - $FromX) * $step / $steps) ($FromY + ($ToY - $FromY) * $step / $steps)
         Start-Sleep -Milliseconds 50
     }
     Start-Sleep -Milliseconds 500
@@ -178,4 +192,5 @@ finally {
     if (-not $browser.HasExited) { $browser.Kill() }
     Get-Content "$Output\log-*.txt" -ErrorAction SilentlyContinue
     Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:RUSTYSEARCH_INSTANCE
 }
