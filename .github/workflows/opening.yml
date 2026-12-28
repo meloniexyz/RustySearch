@@ -1,0 +1,28 @@
+name: Opening (temporary)
+on:
+  push:
+    branches: [claude/project-thread-rsv4af]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  opening:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52241571014 -R $env:GITHUB_REPOSITORY -n webview2-program -D program/full
+          python scripts/variants-try.py
+          if ($LASTEXITCODE) { exit 1 }
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+          Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
+          $browsers = [ordered]@{}
+          foreach ($n in 'full', 'late', 'light', 'noscriptlets', 'nocss', 'least', 'noext') { $browsers[$n] = "program/$n/rustysearch.exe" }
+          ./scripts/measure-opening.ps1 -Browsers $browsers -Output try -Openings 20
