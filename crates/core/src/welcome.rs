@@ -10,7 +10,7 @@ use crate::engine::EngineKind;
 use crate::import::Source;
 use crate::store::{Accent, SearchEngine, Settings, Theme};
 use crate::theme::Palette;
-use crate::ui::{Action, TAB_STRIP_HEIGHT, View, app_icon, choice, setting};
+use crate::ui::{Action, TAB_STRIP_HEIGHT, View, app_icon, choice, setting, tick_box};
 
 /// The state of the setup while it is open.
 pub struct Welcome {
@@ -206,8 +206,15 @@ fn import(ui: &mut Ui, welcome: &mut Welcome, palette: Palette, actions: &mut Ve
 
     ui.add_space(12.0);
     group(ui, palette, |ui| {
-        ui.checkbox(&mut welcome.bookmarks, "Bookmarks, with their folders");
-        ui.checkbox(
+        tick_box(
+            ui,
+            palette,
+            &mut welcome.bookmarks,
+            "Bookmarks, with their folders",
+        );
+        tick_box(
+            ui,
+            palette,
             &mut welcome.preferences,
             "Preferences: search engine, theme and reopening tabs",
         );
@@ -272,7 +279,7 @@ fn look(ui: &mut Ui, settings: &mut Settings, palette: Palette) {
             "Bookmarks sidebar",
             "Shows your bookmarks next to the page. Ctrl+B does the same.",
             |ui| {
-                ui.checkbox(&mut settings.bookmarks_sidebar, "");
+                tick_box(ui, palette, &mut settings.bookmarks_sidebar, "");
             },
         );
     });
@@ -323,7 +330,7 @@ fn browsing(ui: &mut Ui, view: &View, settings: &mut Settings, palette: Palette)
             "Block ads and trackers",
             settings.default_engine.blocking_note(),
             |ui| {
-                ui.checkbox(&mut settings.block_ads, "");
+                tick_box(ui, palette, &mut settings.block_ads, "");
             },
         );
         setting(
@@ -332,7 +339,7 @@ fn browsing(ui: &mut Ui, view: &View, settings: &mut Settings, palette: Palette)
             "Reopen tabs",
             "Bring back your tabs when RustySearch starts.",
             |ui| {
-                ui.checkbox(&mut settings.restore_tabs, "");
+                tick_box(ui, palette, &mut settings.restore_tabs, "");
             },
         );
     });
