@@ -182,14 +182,15 @@ try {
         $null = $browser.Handle
         Wait-Until 'both windows come back' { [Win]::All().Count -eq 2 }
         Wait-Until 'their pages open' { (Get-Counter) -and ([Win]::All() | Where-Object { [Win]::Title($_) -like 'Example Domain - *' }) }
-        # The page is light, and nothing else in these windows is.
+        # An empty page area and the counting page have this colour. The other page has one of its own.
+        $empty = [Drawing.Color]::FromArgb(12, 12, 12).ToArgb()
         Wait-Until 'the page in the other window is drawn' {
             $other = [Win]::All() | Where-Object { [Win]::Title($_) -like 'Example Domain - *' }
             $null = [Win]::SetForegroundWindow($other)
             $corner = Get-Corner $other
             $image = New-Object Drawing.Bitmap 1, 1
             [Drawing.Graphics]::FromImage($image).CopyFromScreen($corner.X + 700, $corner.Y + 450, 0, 0, $image.Size)
-            $image.GetPixel(0, 0).GetBrightness() -gt 0.8
+            $image.GetPixel(0, 0).ToArgb() -ne $empty
         }
         Save-Screen "$name-again"
 
