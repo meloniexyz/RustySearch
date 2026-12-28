@@ -22,7 +22,7 @@ jobs:
           npm install --prefix tools esbuild@0.28.2
           python scripts/variants-try.py
           if ($LASTEXITCODE) { exit 1 }
-          ./scripts/try-ads.ps1 -Program program/${{ matrix.round }}/rustysearch.exe -Output try/ads
+          ./scripts/look-youtube.ps1 -Browsers @{ one = "program/${{ matrix.round }}/rustysearch.exe" } -Output try -Rounds 1
       - if: always()
         uses: actions/upload-artifact@v4
         with:
