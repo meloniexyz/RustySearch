@@ -133,6 +133,8 @@ pub enum Event {
         forward: bool,
     },
     Audio(TabId, bool),
+    /// Whether any download that this page started is still running.
+    Downloading(TabId, bool),
     Fullscreen(TabId, bool),
     /// The user made the page larger or smaller by a way that belongs to the engine, in percent.
     Zoom(TabId, u16),
@@ -165,6 +167,8 @@ pub trait Engine {
     fn open_popup(&mut self, tab: TabId, token: u64);
     /// Drops the page and frees its memory.
     fn close(&mut self, tab: TabId);
+    /// Makes a hidden page stand still, so that it takes no processor time. Showing it ends that.
+    fn pause(&mut self, _tab: TabId) {}
     fn navigate(&mut self, tab: TabId, url: &str);
     fn back(&mut self, tab: TabId);
     fn forward(&mut self, tab: TabId);
@@ -188,6 +192,8 @@ pub trait Engine {
     fn focus_ui(&mut self);
     fn exit_fullscreen(&mut self);
     fn set_dark(&mut self, dark: bool);
+    /// Asks pages to leave out their animations.
+    fn set_reduce_motion(&mut self, _reduce: bool) {}
     fn set_block_ads(&mut self, block: bool);
 
     /// Called on every wake-up. Returns what happened since the last call.

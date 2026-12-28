@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,8 @@ pub struct Settings {
     pub block_ads: bool,
     /// Minutes before a background tab is put to sleep. Zero means never.
     pub sleep_after: u32,
+    /// Trades comfort for less work, for weaker PCs.
+    pub low_end: bool,
     pub restore_tabs: bool,
     pub bookmarks_sidebar: bool,
     pub auto_update: bool,
@@ -114,12 +117,36 @@ impl Default for Settings {
             search: SearchEngine::default(),
             block_ads: true,
             sleep_after: 15,
+            low_end: false,
             restore_tabs: true,
             bookmarks_sidebar: false,
             auto_update: true,
             history: true,
             welcomed: false,
         }
+    }
+}
+
+/// The longest time before a background tab sleeps in low-end mode, in minutes.
+pub const LOW_END_SLEEP: u32 = 2;
+
+impl Settings {
+    /// How long a tab stays in the background before its page is closed. `None` means forever.
+    pub fn sleep_delay(&self) -> Option<Duration> {
+        let minutes = match (self.low_end, self.sleep_after) {
+            (false, 0) => return None,
+            (true, 0) => LOW_END_SLEEP,
+            (true, minutes) => minutes.min(LOW_END_SLEEP),
+            (false, minutes) => minutes,
+        };
+        Some(Duration::from_secs(u64::from(minutes) * 60))
+    }
+
+    /// How long a tab stays in the background before its page stands still. `None` means forever, for
+    /// people who want their tabs to go on.
+    pub fn pause_delay(&self) -> Option<Duration> {
+        let seconds = if self.low_end { 15 } else { 60 };
+        self.sleep_delay().map(|_| Duration::from_secs(seconds))
     }
 }
 
@@ -290,6 +317,30 @@ mod tests {
         let settings = temporary_store("defaults").settings();
         assert_eq!(settings.theme, Theme::Dark);
         assert_eq!(settings.default_engine, EngineKind::WebView2);
+    }
+
+    #[test]
+    fn low_end_mode_only_makes_tabs_sleep_sooner() {
+        let delay = |low_end, sleep_after| {
+            let settings = Settings {
+                low_end,
+                sleep_after,
+                ..Settings::default()
+            };
+            settings.sleep_delay().map(|delay| delay.as_secs() / 60)
+        };
+        assert_eq!(delay(false, 0), None);
+        assert_eq!(delay(false, 15), Some(15));
+        assert_eq!(delay(true, 0), Some(2));
+        assert_eq!(delay(true, 15), Some(2));
+        assert_eq!(delay(true, 1), Some(1));
+
+        let awake = Settings {
+            sleep_after: 0,
+            ..Settings::default()
+        };
+        assert_eq!(awake.pause_delay(), None);
+        assert!(Settings::default().pause_delay().is_some());
     }
 
     #[test]
