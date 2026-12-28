@@ -1,8 +1,8 @@
 //! Starts WebView2 before there is a window, so that both get ready at the same time.
 //!
 //! WebView2's processes take several times as long to start as our window, and nothing can be loaded
-//! until they run. They only start with the first controller, so this makes one without a window, for
-//! the first page to take.
+//! until they run. They only start with the first controller. So this makes one as soon as the window
+//! exists, for the first page to take, and gets everything ready for that before.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -15,12 +15,15 @@ use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler,
 };
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, HWND_MESSAGE, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
-    QS_ALLINPUT, TranslateMessage,
+    DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    TranslateMessage,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
 
 /// WebView2 answers within a few milliseconds. If not, it starts in the usual way, with the window.
 const LIMIT: Duration = Duration::from_millis(100);
@@ -28,15 +31,18 @@ const LIMIT: Duration = Duration::from_millis(100);
 /// What to do with a new controller, or with the error if there is none.
 pub type Created = Box<dyn FnOnce(Result<()>, Option<ICoreWebView2Controller>) -> Result<()>>;
 
-/// WebView2 as it was started before the window.
+/// WebView2 as it was started before the engine was there.
 pub struct Ahead {
     pub environment: ICoreWebView2Environment,
     pub spare: Rc<Spare>,
 }
 
-impl Ahead {
+/// What [`Ahead`] starts with. Its window can come right after.
+pub struct Ready(ICoreWebView2Environment);
+
+impl Ready {
     /// Must run on the thread of the window, and before that exists.
-    pub fn start(data: &Path) -> Option<Self> {
+    pub fn new(data: &Path) -> Option<Self> {
         // winit does the same for its first window. This is never undone, as the thread needs it until
         // the program ends.
         if let Err(error) = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok() {
@@ -58,14 +64,20 @@ impl Ahead {
         wait(&answered);
         let environment = environment.take()?;
         opening::note("WebView2 answered");
+        Some(Self(environment))
+    }
 
+    /// Starts the processes. They get ready while the window is decorated and drawn.
+    pub fn start(self, window: &Window) -> Option<Ahead> {
+        let handle = window_handle(window).ok()?;
+        let environment = self.0;
         let spare = Rc::new(Spare(RefCell::new(State::Coming)));
         let arriving = spare.clone();
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |result, controller| arriving.arrived(result, controller),
         ));
-        unsafe { environment.CreateCoreWebView2Controller(HWND_MESSAGE, &handler) }.ok()?;
-        Some(Self { environment, spare })
+        unsafe { environment.CreateCoreWebView2Controller(handle, &handler) }.ok()?;
+        Some(Ahead { environment, spare })
     }
 }
 
@@ -77,7 +89,7 @@ enum State {
     Gone,
 }
 
-/// A controller that has no window yet.
+/// A controller that has no page yet.
 pub struct Spare(RefCell<State>);
 
 impl Spare {
@@ -105,6 +117,14 @@ impl Spare {
                 Ok(())
             }
         }
+    }
+}
+
+pub fn window_handle(window: &Window) -> std::result::Result<HWND, String> {
+    let handle = window.window_handle().map_err(|error| error.to_string())?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => Ok(HWND(handle.hwnd.get() as *mut _)),
+        _ => Err("not a Windows window".into()),
     }
 }
 

@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::ahead::{Ahead, Created, Spare, create_environment};
+use crate::ahead::{Ahead, Created, Spare, create_environment, window_handle};
 use rustysearch_core::opening;
 use rustysearch_core::{
     Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, Shown, TabId,
@@ -46,11 +46,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_HIDE, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, HWND_MESSAGE,
-    IsWindowVisible, OBJID_WINDOW, SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
+    EVENT_OBJECT_HIDE, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, IsWindowVisible,
+    OBJID_WINDOW, SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, PWSTR, Result, w};
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId};
 
 /// Not a real tab. Used when cookies are needed but no page is open.
@@ -161,7 +160,7 @@ struct Inner {
     data: PathBuf,
     environment: RefCell<Option<ICoreWebView2Environment>>,
     environment_requested: Cell<bool>,
-    /// For the first page, if WebView2 was started ahead of the window.
+    /// For the first page, if WebView2 was started ahead. It belongs to the first window.
     spare: RefCell<Option<Rc<Spare>>>,
     pages: RefCell<HashMap<TabId, Page>>,
     popups: RefCell<HashMap<u64, Popup>>,
@@ -241,12 +240,8 @@ impl Drop for WebView2 {
 
 impl Pane {
     fn new(window: &Window) -> std::result::Result<Self, String> {
-        let handle = window.window_handle().map_err(|error| error.to_string())?;
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return Err("not a Windows window".into());
-        };
         Ok(Self {
-            handle: HWND(handle.hwnd.get() as *mut _),
+            handle: window_handle(window)?,
             shown: None,
             focus_wanted: false,
             rect: PageRect::default(),
@@ -602,6 +597,7 @@ impl Inner {
     }
 
     fn fail(&self, error: &windows::core::Error) {
+        log::error!("WebView2 could not start: {error}");
         self.send(Event::Failed(format!(
             "WebView2 could not start ({error}). It normally comes with Windows. You can install it \
              again from https://developer.microsoft.com/microsoft-edge/webview2/"
@@ -659,11 +655,6 @@ impl Inner {
             return;
         };
         let spare = self.spare.take();
-        let parent = if spare.is_some() {
-            HWND_MESSAGE
-        } else {
-            parent
-        };
         let inner = self.clone();
         let owner = environment.clone();
         let created: Created = Box::new(move |result, controller| {
@@ -726,11 +717,6 @@ impl Inner {
             && home.handle != parent
         {
             unsafe { page.controller.SetParentWindow(home.handle)? };
-        }
-        if let Ok(controller) = page.controller.cast::<ICoreWebView2Controller3>() {
-            let mut scale = 0.0;
-            unsafe { controller.RasterizationScale(&mut scale)? };
-            log::info!("the page has the scale {scale}");
         }
         report("set the theme", self.apply_theme(&page));
         if self.reduce_motion.get() {

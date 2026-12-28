@@ -50,9 +50,16 @@ const HANDOVER_WAIT_MS: u32 = 15_000;
 pub type MakeParts =
     Box<dyn FnOnce(&ActiveEventLoop, Rc<Window>, Waker, &Store) -> Result<Parts, String>>;
 
+pub type WithWindow = Box<dyn FnOnce(&Window)>;
+
 /// Runs the browser until the user closes it or switches engine. If a page will show right away,
-/// `start_ahead` runs first, for an engine that can start without a window.
-pub fn run(kind: EngineKind, start_ahead: impl FnOnce(&Store), make: MakeParts) {
+/// `start_ahead` runs first, for an engine that can start before everything else. What it returns runs
+/// as soon as the window exists.
+pub fn run(
+    kind: EngineKind,
+    start_ahead: impl FnOnce(&Store) -> Option<WithWindow>,
+    make: MakeParts,
+) {
     opening::note("started");
     let args = Args::parse(std::env::args().skip(1));
     let store = match Store::open() {
@@ -100,15 +107,16 @@ pub fn run(kind: EngineKind, start_ahead: impl FnOnce(&Store), make: MakeParts) 
 
     opening::note("checked");
     let event_loop = EventLoop::new().expect("the event loop starts once");
-    if starts_with_page(&args, &store.settings(), &store.session()) {
-        start_ahead(&store);
-    }
+    let with_window = starts_with_page(&args, &store.settings(), &store.session())
+        .then(|| start_ahead(&store))
+        .flatten();
     let waker = Waker::new(event_loop.create_proxy());
     let mut app = App {
         kind,
         store,
         args,
         waker,
+        with_window,
         make: Some(make),
         browser: None,
         next: None,
@@ -145,6 +153,7 @@ struct App {
     store: Store,
     args: Args,
     waker: Waker,
+    with_window: Option<WithWindow>,
     make: Option<MakeParts>,
     browser: Option<Browser>,
     /// The engine to start after this program ends.
@@ -158,7 +167,8 @@ impl ApplicationHandler for App {
         let Some(make) = self.make.take() else {
             return;
         };
-        match Browser::new(event_loop, self, make) {
+        let with_window = self.with_window.take();
+        match Browser::new(event_loop, self, with_window, make) {
             Ok(browser) => self.browser = Some(browser),
             Err(error) => {
                 platform::alert(&format!("{} could not start.\n\n{error}", self.kind.name()));
@@ -329,12 +339,17 @@ struct BrowserWindow {
 }
 
 impl Browser {
-    fn new(event_loop: &ActiveEventLoop, app: &App, make: MakeParts) -> Result<Self, String> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        app: &App,
+        with_window: Option<WithWindow>,
+        make: MakeParts,
+    ) -> Result<Self, String> {
         let store = app.store.clone();
         let settings = store.settings();
         let place = store.window();
         opening::note("read the settings");
-        let window = create_window(event_loop, &settings, place)?;
+        let window = create_window(event_loop, &settings, place, with_window)?;
         opening::note("made the window");
         // An update makes the shortcuts anew, without an icon of their own. Windows then goes on showing
         // the picture it once kept for the program, which can be one of an older version.
@@ -444,7 +459,7 @@ impl Browser {
     ) -> Result<BrowserWindow, String> {
         let new_painter = self.shared.new_painter.as_ref();
         let new_painter = new_painter.ok_or("this engine has only one window")?;
-        let window = create_window(event_loop, &self.shared.settings, place)?;
+        let window = create_window(event_loop, &self.shared.settings, place, None)?;
         let painter = new_painter(window.clone())?;
         self.shared.engine.add_window(&window);
         self.shared.windows += 1;
@@ -1873,6 +1888,7 @@ fn create_window(
     event_loop: &ActiveEventLoop,
     settings: &Settings,
     place: Option<WindowPlace>,
+    with_window: Option<WithWindow>,
 ) -> Result<Rc<Window>, String> {
     let attributes = Window::default_attributes()
         .with_title("RustySearch")
@@ -1888,15 +1904,16 @@ fn create_window(
     let window = event_loop
         .create_window(attributes)
         .map_err(|error| error.to_string())?;
-    opening::note("window: created");
     platform::remove_title_bar(&window);
-    opening::note("window: title bar");
     if let Some(place) = place {
         platform::place_window(&window, place);
     }
+    if let Some(with_window) = with_window {
+        with_window(&window);
+        opening::note("asked for a page");
+    }
     // Before anything is made that draws in it, or a maximised window would be white at first.
     platform::cover_window(&window, place);
-    opening::note("window: covered");
     platform::set_window_icon(&window, settings.app_icon.resource());
     Ok(Rc::new(window))
 }

@@ -26,9 +26,15 @@ fn main() {
         EngineKind::WebView2,
         |store| {
             #[cfg(windows)]
-            started.set(ahead::Ahead::start(&store.path("webview2")));
+            return ahead::Ready::new(&store.path("webview2")).map(|ready| {
+                let start = move |window: &_| started.set(ready.start(window));
+                Box::new(start) as rustysearch_core::WithWindow
+            });
             #[cfg(not(windows))]
-            let _ = store;
+            {
+                let _ = store;
+                None
+            }
         },
         Box::new(move |_, window, waker, store| {
             let painter = Box::new(painter::SoftwarePainter::new(window.clone())?);
