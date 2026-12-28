@@ -142,9 +142,11 @@ impl Settings {
         Some(Duration::from_secs(u64::from(minutes) * 60))
     }
 
-    /// How long a tab stays in the background before its page stands still.
-    pub fn pause_delay(&self) -> Duration {
-        Duration::from_secs(if self.low_end { 15 } else { 60 })
+    /// How long a tab stays in the background before its page stands still. `None` means forever, for
+    /// people who want their tabs to go on.
+    pub fn pause_delay(&self) -> Option<Duration> {
+        let seconds = if self.low_end { 15 } else { 60 };
+        self.sleep_delay().map(|_| Duration::from_secs(seconds))
     }
 }
 
@@ -332,6 +334,13 @@ mod tests {
         assert_eq!(delay(true, 0), Some(2));
         assert_eq!(delay(true, 15), Some(2));
         assert_eq!(delay(true, 1), Some(1));
+
+        let awake = Settings {
+            sleep_after: 0,
+            ..Settings::default()
+        };
+        assert_eq!(awake.pause_delay(), None);
+        assert!(Settings::default().pause_delay().is_some());
     }
 
     #[test]

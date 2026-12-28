@@ -33,7 +33,11 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - Opens where you left it, with the window at the same place and size
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Seven app icons to choose from in Settings, for the taskbar, the desktop and the Start menu
-- Background tabs go to sleep after 15 minutes, which frees their memory
+- Background tabs stand still after a minute, which leaves the processor and most of the memory to other
+  programs, and go on as they were when you open them. After 15 minutes they go to sleep, which frees
+  their memory for good. Tabs that play sound or download something stay awake
+- Low-end mode for weaker PCs, in Settings: tabs stand still after 15 seconds and sleep after 2 minutes,
+  and tabs and pages leave out animations
 - Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
 - On YouTube, lets the graphics card decode the video where it can, instead of the processor
 - Updates itself from this repository's releases when you open it. Settings can turn that off
@@ -45,8 +49,10 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
   videos. Plain video files are a different matter and do not need them.
 - Switching engine reloads every tab, so text typed into a form is lost.
 - Some sites tie a sign-in to the browser it was made in, and will ask you to sign in again.
-- Muting tabs, site icons and opening links in the background need WebView2.
+- Standing still, asking pages for no animations, muting tabs, site icons and opening links in the background need WebView2.
 - A sleeping tab loses its back and forward history.
+- A page that stands still gets no new messages until you open it. Set sleeping to Never to let
+  background tabs run.
 - The ad blocker's filters are updated with RustySearch. YouTube changes often, so an ad
   can get through until then.
 
@@ -85,6 +91,12 @@ Servo is a separate program in its own folder, because it is large and brings ma
 needs LLVM and GStreamer, and the first build takes an hour or more. The steps are in
 [`build.yml`](.github/workflows/build.yml), which builds both and packs them as
 `RustySearch-installer`, with [Inno Setup](https://jrsoftware.org/isinfo.php).
+
+## Measuring
+
+`scripts/measure-speed.ps1` compares browsers: how fast they open, and the memory and processor time they
+use with many tabs. The [Speed workflow](.github/workflows/speed.yml) runs it for this version, the newest
+release and Brave on GitHub's machines, and puts a table in its summary.
 
 ## Releasing
 

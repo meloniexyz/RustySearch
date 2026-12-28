@@ -1323,7 +1323,7 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                         ui,
                         palette,
                         "Put background tabs to sleep",
-                        "A sleeping tab uses no memory and reloads when you open it. Tabs playing sound stay awake.",
+                        "A sleeping tab uses no memory and reloads when you open it. Before that, it stands still after a minute. With Never, background tabs keep running. Tabs that play sound or download stay awake.",
                         |ui| {
                             choice(
                                 ui,

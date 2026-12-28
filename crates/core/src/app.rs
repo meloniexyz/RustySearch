@@ -1321,12 +1321,15 @@ impl Browser {
             }
             next_sleep = self.tabs.next_sleep(sleep_after);
         }
-        let pause_after = self.settings.pause_delay();
-        for id in self.tabs.restless(now, pause_after) {
-            self.engine.pause(id);
-            if let Some(tab) = self.tabs.get_mut(id) {
-                tab.paused = true;
+        let mut next_pause = None;
+        if let Some(pause_after) = self.settings.pause_delay() {
+            for id in self.tabs.restless(now, pause_after) {
+                self.engine.pause(id);
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.paused = true;
+                }
             }
+            next_pause = self.tabs.next_pause(pause_after);
         }
 
         [
@@ -1334,7 +1337,7 @@ impl Browser {
             self.save_at,
             self.update_check_at,
             next_sleep,
-            self.tabs.next_pause(pause_after),
+            next_pause,
             self.leaving.as_ref().map(|leaving| leaving.deadline),
             // A little after the refresh is due, so that a pending redraw is not asked for twice.
             self.settings_open
