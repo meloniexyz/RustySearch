@@ -45,6 +45,7 @@ jobs:
       - shell: pwsh
         run: |
           $s = Get-Content scripts/try-opening.ps1 -Raw
+          $s = $s.Replace("`r", "")
           $s = $s.Replace('Watch(8)', 'Watch(1.5)')
           $i = $s.IndexOf("    Test-Opening 'The first start'")
           $j = $s.IndexOf("}`nfinally {`n    `$cover.Close")
