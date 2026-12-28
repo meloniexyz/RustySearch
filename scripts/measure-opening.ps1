@@ -1,5 +1,5 @@
-# Measures how long browsers take from starting to the first page, and what RustySearch spends that
-# time on. Nothing may cover their windows. They take turns, so that a machine that gets slower or faster is fair to all of them.
+# Measures how long browsers take from starting to showing the first page on the screen. Nothing may cover
+# their windows. They take turns, so that a machine that gets slower or faster is fair to all of them.
 #   scripts\measure-opening.ps1 -Output try -Browsers @{ RustySearch = 'rustysearch.exe'; Brave = 'brave.exe' }
 param(
     [Parameter(Mandatory)][Collections.IDictionary]$Browsers,
@@ -24,19 +24,16 @@ $all = @(foreach ($name in $Browsers.Keys) {
     }
     else { $arguments = "--user-data-dir=`"$data`"", '--no-first-run', '--no-default-browser-check', $start }
     @{
-        Name = $name; Program = (Resolve-Path $Browsers[$name]).Path; Own = $own; Data = $data; Log = "$Output\$short.txt"
-        Arguments = $arguments; Window = @(); Page = @(); Steps = [ordered]@{}; Process = $null
+        Name = $name; Program = (Resolve-Path $Browsers[$name]).Path; Own = $own; Data = $data;
+        Arguments = $arguments; Window = @(); Page = @(); Process = $null
     }
 })
 
 function Open-Browser($Browser) {
     $env:RUSTYSEARCH_DATA = $Browser.Data
     $env:RUSTYSEARCH_INSTANCE = "opening-$($Browser.Name -replace '\W')"
-    $env:RUST_LOG = 'info'
-    $log = @{}
-    if ($Browser.Own) { $log.RedirectStandardError = $Browser.Log }
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $Browser.Process = Start-Process $Browser.Program -PassThru -ArgumentList $Browser.Arguments @log
+    $Browser.Process = Start-Process $Browser.Program -PassThru -ArgumentList $Browser.Arguments
     $null = $Browser.Process.Handle
     $title = if ($Browser.Own) { 'RustySearch' } else { '' }
     [Shown]::Wait($Browser.Process.Id, $title, $clock, 60000)
@@ -73,27 +70,19 @@ try {
             $browser.Page += $page
             Start-Sleep 1
             Close-Browser $browser
-            if (-not $browser.Own) { continue }
-            foreach ($match in (Select-String 'opening: (.+) after ([\d.]+) ms' $browser.Log).Matches) {
-                $browser.Steps[$match.Groups[1].Value] += @([double]::Parse($match.Groups[2].Value, [cultureinfo]::InvariantCulture))
-            }
         }
     }
 }
 finally {
     $server.Kill()
     foreach ($browser in $all) { if ($browser.Process -and -not $browser.Process.HasExited) { $browser.Process.Kill() } }
-    Remove-Item Env:RUSTYSEARCH_DATA, Env:RUSTYSEARCH_INSTANCE, Env:RUST_LOG -ErrorAction SilentlyContinue
+    Remove-Item Env:RUSTYSEARCH_DATA, Env:RUSTYSEARCH_INSTANCE -ErrorAction SilentlyContinue
 }
 
 $lines = @("| Middle of $Openings openings, ms | Window | Page on the screen | Average | Pages from fastest to slowest |", '| --- | ---: | ---: | ---: | --- |')
 foreach ($browser in $all) {
     $pages = ($browser.Page | Sort-Object | ForEach-Object { [math]::Round($_) }) -join ' '
     $lines += "| $($browser.Name) | $(Get-Median $browser.Window) | $(Get-Median $browser.Page) | $([math]::Round(($browser.Page | Measure-Object -Average).Average)) | $pages |"
-}
-foreach ($browser in $all | Where-Object { $_.Steps.Count }) {
-    $lines += '', "$($browser.Name), counted from the start of its program:", ''
-    foreach ($step in $browser.Steps.Keys) { $lines += "- $(Get-Median $browser.Steps[$step]) $step" }
 }
 $lines | Set-Content "$Output\opening.md"
 $lines

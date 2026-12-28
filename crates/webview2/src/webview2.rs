@@ -11,8 +11,6 @@ use std::rc::{Rc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::ahead::{Ahead, Created, Spare, create_environment, window_handle};
-use rustysearch_core::opening;
 use rustysearch_core::{
     Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, Shown, TabId,
     Waker,
@@ -22,10 +20,11 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionEnableCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
     ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
-    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
+    FindStartCompletedHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
+    GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
@@ -50,6 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     OBJID_WINDOW, SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, PWSTR, Result, w};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId};
 
 /// Not a real tab. Used when cookies are needed but no page is open.
@@ -160,8 +160,6 @@ struct Inner {
     data: PathBuf,
     environment: RefCell<Option<ICoreWebView2Environment>>,
     environment_requested: Cell<bool>,
-    /// For the first page, if WebView2 was started ahead. It belongs to the first window.
-    spare: RefCell<Option<Rc<Spare>>>,
     pages: RefCell<HashMap<TabId, Page>>,
     popups: RefCell<HashMap<u64, Popup>>,
     next_popup: Cell<u64>,
@@ -185,22 +183,15 @@ struct Inner {
 pub struct WebView2(Rc<Inner>);
 
 impl WebView2 {
-    pub fn new(
-        window: &Window,
-        waker: Waker,
-        data: PathBuf,
-        ahead: Option<Ahead>,
-    ) -> std::result::Result<Self, String> {
+    pub fn new(window: &Window, waker: Waker, data: PathBuf) -> std::result::Result<Self, String> {
         let pane = Pane::new(window)?;
-        let (environment, spare) = ahead.map(|ahead| (ahead.environment, ahead.spare)).unzip();
         let inner = Rc::new(Inner {
             panes: RefCell::new(HashMap::from([(window.id(), pane)])),
             homes: RefCell::default(),
             waker,
             data,
-            environment: RefCell::new(environment),
+            environment: RefCell::default(),
             environment_requested: Cell::new(false),
-            spare: RefCell::new(spare),
             pages: RefCell::default(),
             popups: RefCell::default(),
             next_popup: Cell::new(1),
@@ -240,8 +231,12 @@ impl Drop for WebView2 {
 
 impl Pane {
     fn new(window: &Window) -> std::result::Result<Self, String> {
+        let handle = window.window_handle().map_err(|error| error.to_string())?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return Err("not a Windows window".into());
+        };
         Ok(Self {
-            handle: window_handle(window)?,
+            handle: HWND(handle.hwnd.get() as *mut _),
             shown: None,
             focus_wanted: false,
             rect: PageRect::default(),
@@ -597,7 +592,6 @@ impl Inner {
     }
 
     fn fail(&self, error: &windows::core::Error) {
-        log::error!("WebView2 could not start: {error}");
         self.send(Event::Failed(format!(
             "WebView2 could not start ({error}). It normally comes with Windows. You can install it \
              again from https://developer.microsoft.com/microsoft-edge/webview2/"
@@ -622,7 +616,6 @@ impl Inner {
         let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
             move |result, environment| {
                 inner.environment_requested.set(false);
-                opening::note("WebView2 answered");
                 match (result, environment) {
                     (Ok(()), Some(environment)) => {
                         if let Ok(version) =
@@ -642,7 +635,16 @@ impl Inner {
                 Ok(())
             },
         ));
-        let result = create_environment(&self.data, &handler);
+        let options = CoreWebView2EnvironmentOptions::default();
+        let result = unsafe {
+            options.set_are_browser_extensions_enabled(true);
+            CreateCoreWebView2EnvironmentWithOptions(
+                PCWSTR::null(),
+                &HSTRING::from(self.data.as_path()),
+                &ICoreWebView2EnvironmentOptions::from(options),
+                &handler,
+            )
+        };
         if let Err(error) = result {
             self.environment_requested.set(false);
             self.fail(&error);
@@ -654,38 +656,33 @@ impl Inner {
         let Some(parent) = home.or_else(|| self.any_window()) else {
             return;
         };
-        let spare = self.spare.take();
         let inner = self.clone();
         let owner = environment.clone();
-        let created: Created = Box::new(move |result, controller| {
-            match (result, controller) {
-                (Ok(()), Some(controller)) => {
-                    if let Err(error) = inner.page_ready(tab, parent, controller) {
-                        inner.fail(&error);
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                match (result, controller) {
+                    (Ok(()), Some(controller)) => {
+                        if let Err(error) = inner.page_ready(tab, parent, controller) {
+                            inner.fail(&error);
+                        }
                     }
-                }
-                (Err(error), _) => {
-                    // Its window may have closed in the meantime, with or without the tab.
-                    let waiting = matches!(inner.pages.borrow().get(&tab), Some(Page::Starting(_)));
-                    let moved = inner.home(tab).is_some_and(|pane| pane.handle != parent);
-                    match (waiting, moved) {
-                        (true, true) => inner.create_page(&owner, tab),
-                        (true, false) => inner.fail(&error),
-                        (false, _) => log::debug!("tab {tab} closed too soon: {error}"),
+                    (Err(error), _) => {
+                        // Its window may have closed in the meantime, with or without the tab.
+                        let waiting =
+                            matches!(inner.pages.borrow().get(&tab), Some(Page::Starting(_)));
+                        let moved = inner.home(tab).is_some_and(|pane| pane.handle != parent);
+                        match (waiting, moved) {
+                            (true, true) => inner.create_page(&owner, tab),
+                            (true, false) => inner.fail(&error),
+                            (false, _) => log::debug!("tab {tab} closed too soon: {error}"),
+                        }
                     }
+                    (Ok(()), None) => inner.fail(&windows::core::Error::empty()),
                 }
-                (Ok(()), None) => inner.fail(&windows::core::Error::empty()),
-            }
-            Ok(())
-        });
-        let result = match spare {
-            Some(spare) => spare.take(created),
-            None => unsafe {
-                let handler = CreateCoreWebView2ControllerCompletedHandler::create(created);
-                environment.CreateCoreWebView2Controller(parent, &handler)
+                Ok(())
             },
-        };
-        if let Err(error) = result {
+        ));
+        if let Err(error) = unsafe { environment.CreateCoreWebView2Controller(parent, &handler) } {
             self.fail(&error);
         }
     }
@@ -696,7 +693,6 @@ impl Inner {
         parent: HWND,
         controller: ICoreWebView2Controller,
     ) -> Result<()> {
-        opening::note("got a page");
         let page = OpenPage {
             webview: unsafe { controller.CoreWebView2()? },
             controller,
@@ -749,15 +745,11 @@ impl Inner {
             self.export_from(&page);
             return Ok(());
         }
-        opening::note("prepared the page");
-        // This and the scripts take a moment each, so they go side by side.
-        self.load_blocker(&page);
         let inner = self.clone();
         let webview = page.webview.clone();
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
             move |result, _| {
                 report("add the scripts", result);
-                opening::note("added the scripts");
                 // The tab may have been closed in the meantime.
                 match inner.page(tab) {
                     Some(page) => inner.open_first(tab, &page, start),
@@ -790,12 +782,28 @@ impl Inner {
     }
 
     /// Opens the first address of a page, once the ad blocker is there.
-    fn open_first(&self, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
-        if let Blocker::Loading(waiting) = &mut *self.blocker.borrow_mut() {
-            waiting.push((tab, start));
-            return Ok(());
+    fn open_first(self: &Rc<Self>, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
+        let first = {
+            let mut blocker = self.blocker.borrow_mut();
+            match &mut *blocker {
+                Blocker::Loaded(_) => {
+                    drop(blocker);
+                    return self.begin(tab, page, start);
+                }
+                Blocker::Loading(waiting) => {
+                    waiting.push((tab, start));
+                    false
+                }
+                Blocker::NotLoaded => {
+                    *blocker = Blocker::Loading(vec![(tab, start)]);
+                    true
+                }
+            }
+        };
+        if first {
+            self.load_blocker(page);
         }
-        self.begin(tab, page, start)
+        Ok(())
     }
 
     fn begin(&self, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
@@ -834,12 +842,8 @@ impl Inner {
     }
 
     /// Finds the ad blocker in the profile, or adds it. WebView2 remembers it, and forgets it again
-    /// when an update of RustySearch changes its files. The first page does this for all of them.
+    /// when an update of RustySearch changes its files.
     fn load_blocker(self: &Rc<Self>, page: &OpenPage) {
-        if !matches!(*self.blocker.borrow(), Blocker::NotLoaded) {
-            return;
-        }
-        self.blocker.replace(Blocker::Loading(Vec::new()));
         let folder = std::env::current_exe()
             .ok()
             .and_then(|program| Some(program.parent()?.join(BLOCKER_FOLDER)))
@@ -1008,7 +1012,6 @@ impl Inner {
     }
 
     fn blocker_loaded(self: &Rc<Self>, blocker: Option<ICoreWebView2BrowserExtension>) {
-        opening::note("found the ad blocker");
         let before = self.blocker.replace(Blocker::Loaded(blocker));
         let inner = self.clone();
         self.apply_blocker(Some(Box::new(move || {
@@ -1124,18 +1127,7 @@ impl Inner {
                 test.Close()
             });
         }
-        self.drop_spare();
         self.environment.replace(None);
-    }
-
-    /// Closes the spare controller if no page took it.
-    fn drop_spare(&self) {
-        if let Some(spare) = self.spare.take() {
-            let closed = spare.take(Box::new(|_, controller| {
-                controller.map_or(Ok(()), |controller| unsafe { controller.Close() })
-            }));
-            report("close the spare page", closed);
-        }
     }
 
     fn export_from(self: &Rc<Self>, page: &OpenPage) {
@@ -1221,7 +1213,6 @@ impl Inner {
             let inner = self.clone();
             webview.add_ContentLoading(
                 &ContentLoadingEventHandler::create(Box::new(move |_, _| {
-                    opening::note("loads the page");
                     inner.send(Event::Reading(tab, Shown::Page));
                     Ok(())
                 })),

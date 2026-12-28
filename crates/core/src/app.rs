@@ -19,7 +19,6 @@ use crate::engine::{
 use crate::favicons::Favicons;
 use crate::history::History;
 use crate::launch::{self, Args};
-use crate::opening;
 use crate::platform::MenuItem;
 use crate::reading::{self, Command, Shown};
 use crate::store::{
@@ -56,17 +55,8 @@ const HANDOVER_WAIT_MS: u32 = 15_000;
 pub type MakeParts =
     Box<dyn FnOnce(&ActiveEventLoop, Rc<Window>, Waker, &Store) -> Result<Parts, String>>;
 
-pub type WithWindow = Box<dyn FnOnce(&Window)>;
-
-/// Runs the browser until the user closes it or switches engine. If a page will show right away,
-/// `start_ahead` runs first, for an engine that can start before everything else. What it returns runs
-/// as soon as the window exists.
-pub fn run(
-    kind: EngineKind,
-    start_ahead: impl FnOnce(&Store) -> Option<WithWindow>,
-    make: MakeParts,
-) {
-    opening::note("started");
+/// Runs the browser until the user closes it or switches engine.
+pub fn run(kind: EngineKind, make: MakeParts) {
     let args = Args::parse(std::env::args().skip(1));
     let store = match Store::open() {
         Ok(store) => store,
@@ -111,18 +101,13 @@ pub fn run(
         }
     }
 
-    opening::note("checked");
     let event_loop = EventLoop::new().expect("the event loop starts once");
-    let with_window = starts_with_page(&args, &store.settings(), &store.session())
-        .then(|| start_ahead(&store))
-        .flatten();
     let waker = Waker::new(event_loop.create_proxy());
     let mut app = App {
         kind,
         store,
         args,
         waker,
-        with_window,
         make: Some(make),
         browser: None,
         next: None,
@@ -159,7 +144,6 @@ struct App {
     store: Store,
     args: Args,
     waker: Waker,
-    with_window: Option<WithWindow>,
     make: Option<MakeParts>,
     browser: Option<Browser>,
     /// The engine to start after this program ends.
@@ -173,8 +157,7 @@ impl ApplicationHandler for App {
         let Some(make) = self.make.take() else {
             return;
         };
-        let with_window = self.with_window.take();
-        match Browser::new(event_loop, self, with_window, make) {
+        match Browser::new(event_loop, self, make) {
             Ok(browser) => self.browser = Some(browser),
             Err(error) => {
                 platform::alert(&format!("{} could not start.\n\n{error}", self.kind.name()));
@@ -346,18 +329,11 @@ struct BrowserWindow {
 }
 
 impl Browser {
-    fn new(
-        event_loop: &ActiveEventLoop,
-        app: &App,
-        with_window: Option<WithWindow>,
-        make: MakeParts,
-    ) -> Result<Self, String> {
+    fn new(event_loop: &ActiveEventLoop, app: &App, make: MakeParts) -> Result<Self, String> {
         let store = app.store.clone();
         let settings = store.settings();
         let place = store.window();
-        opening::note("read the settings");
-        let window = create_window(event_loop, &settings, place, with_window)?;
-        opening::note("made the window");
+        let window = create_window(event_loop, &settings, place)?;
         // An update makes the shortcuts anew, without an icon of their own. Windows then goes on showing
         // the picture it once kept for the program, which can be one of an older version.
         set_shortcut_icon(settings.app_icon);
@@ -368,14 +344,13 @@ impl Browser {
             painter,
             new_painter,
         } = make(event_loop, window.clone(), app.waker.clone(), &store)?;
-        opening::note("made the engine");
         engine.set_dark(settings.theme == Theme::Dark);
         engine.set_block_ads(settings.block_ads);
         engine.set_reduce_motion(settings.low_end);
         engine.import_cookies(cookies::take(&store, app.kind));
 
         // A switch always brings the tabs along, whatever the setting says.
-        let all = restores_all(&app.args, &settings);
+        let all = settings.restore_tabs || app.args.switched || app.args.tabs;
         let saved = saved_windows(store.session(), all, new_painter.is_some());
         let mut tabs = Tabs::restore(saved.first);
         if !all && !tabs.active().is_blank() {
@@ -425,7 +400,7 @@ impl Browser {
         let asleep = asleep.chain(others.map(|tab| tab.url.as_str()));
         first.favicons.fetch(asleep, app.waker.clone());
         // Opening a link or switching engine has a page to show, so the setup waits.
-        if starts_with_setup(&app.args, &shared.settings) {
+        if !shared.settings.welcomed && !app.args.switched && app.args.url.is_none() {
             first.editing.welcome = Some(Welcome::new(import::find_installed()));
         }
 
@@ -434,9 +409,7 @@ impl Browser {
             windows: vec![first],
             shared,
         };
-        opening::note("made the interface");
         browser.windows[0].open(&mut browser.shared, place);
-        opening::note("showed the window");
         for other in saved.others {
             let tabs = Tabs::restore(other.session.clone());
             match browser.new_window(event_loop, tabs, other.place) {
@@ -467,7 +440,7 @@ impl Browser {
     ) -> Result<BrowserWindow, String> {
         let new_painter = self.shared.new_painter.as_ref();
         let new_painter = new_painter.ok_or("this engine has only one window")?;
-        let window = create_window(event_loop, &self.shared.settings, place, None)?;
+        let window = create_window(event_loop, &self.shared.settings, place)?;
         let painter = new_painter(window.clone())?;
         self.shared.engine.add_window(&window);
         self.shared.windows += 1;
@@ -956,7 +929,6 @@ impl BrowserWindow {
     fn open(&mut self, shared: &mut Shared, place: Option<WindowPlace>) {
         // The first frame works out where the page goes, so it has to come before the page.
         self.draw(shared);
-        opening::note("drew the window");
         self.show_active_page(shared);
         if self.tabs.active().is_blank() {
             self.editing.focus_address();
@@ -1929,7 +1901,6 @@ impl BrowserWindow {
         };
         if title != self.title {
             self.window.set_title(&title);
-            opening::note("set the title");
             self.title = title;
         }
     }
@@ -1940,7 +1911,6 @@ fn create_window(
     event_loop: &ActiveEventLoop,
     settings: &Settings,
     place: Option<WindowPlace>,
-    with_window: Option<WithWindow>,
 ) -> Result<Rc<Window>, String> {
     let attributes = Window::default_attributes()
         .with_title("RustySearch")
@@ -1962,28 +1932,8 @@ fn create_window(
     }
     // Before anything is made that draws in it, or a maximised window would be white at first.
     platform::cover_window(&window, place);
-    if let Some(with_window) = with_window {
-        with_window(&window);
-        opening::note("asked for a page");
-    }
     platform::set_window_icon(&window, settings.app_icon.resource());
     Ok(Rc::new(window))
-}
-
-fn restores_all(args: &Args, settings: &Settings) -> bool {
-    settings.restore_tabs || args.switched || args.tabs
-}
-
-fn starts_with_setup(args: &Args, settings: &Settings) -> bool {
-    !settings.welcomed && !args.switched && args.url.is_none()
-}
-
-/// Whether there is a page to show as soon as the window opens, instead of a new tab or the setup.
-fn starts_with_page(args: &Args, settings: &Settings, saved: &SavedWindows) -> bool {
-    let active = saved.first.tabs.get(saved.first.active);
-    let page_active = active.is_some_and(|tab| !tab.url.is_empty());
-    !starts_with_setup(args, settings)
-        && (args.url.is_some() || restores_all(args, settings) && page_active)
 }
 
 /// Picks what comes back at the start: everything, or else only the pinned tabs. They all go into the
@@ -2080,32 +2030,6 @@ fn to_pixels(rect: egui::Rect, scale: f32) -> PageRect {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn knows_whether_a_page_comes_first() {
-        let session = |json: &str| serde_json::from_str::<SavedWindows>(json).unwrap();
-        let page = session(
-            r#"{"tabs":[{"title":"","url":""},{"title":"","url":"https://example.com"}],"active":1}"#,
-        );
-        let blank = session(
-            r#"{"tabs":[{"title":"","url":""},{"title":"","url":"https://example.com"}],"active":0}"#,
-        );
-        let settings = |welcomed, restore_tabs| Settings {
-            welcomed,
-            restore_tabs,
-            ..Settings::default()
-        };
-        let link = Args {
-            url: Some("example.com".into()),
-            ..Args::default()
-        };
-        let none = Args::default();
-        assert!(starts_with_page(&none, &settings(true, true), &page));
-        assert!(!starts_with_page(&none, &settings(true, true), &blank));
-        assert!(!starts_with_page(&none, &settings(true, false), &page));
-        assert!(!starts_with_page(&none, &settings(false, true), &page));
-        assert!(starts_with_page(&link, &settings(false, false), &blank));
-    }
 
     #[test]
     fn a_dragged_tab_follows_the_screen() {

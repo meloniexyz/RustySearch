@@ -17,7 +17,6 @@ fn main() {
         .expect("nothing else has set up encryption yet");
     rustysearch_core::run(
         EngineKind::Servo,
-        |_| None,
         Box::new(|event_loop, window, waker, store| {
             let screen = painter::Screen::new(event_loop, &window)?;
             Ok(Parts {

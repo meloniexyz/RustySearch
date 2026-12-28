@@ -12,7 +12,6 @@ mod icons;
 mod import;
 pub mod launch;
 mod omnibox;
-pub mod opening;
 pub mod platform;
 mod reading;
 pub mod store;
@@ -23,7 +22,7 @@ mod update;
 mod welcome;
 mod zoom;
 
-pub use app::{WithWindow, run};
+pub use app::run;
 pub use cookies::{Cookie, SameSite};
 pub use engine::{Engine, EngineKind, Event, PageRect, Painter, Parts, Shortcut, TabId, Waker};
 pub use reading::Shown;
