@@ -22,9 +22,6 @@ jobs:
           npm install --prefix tools esbuild@0.28.2
           python scripts/variants-try.py
           if ($LASTEXITCODE) { exit 1 }
-          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
-          Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
-          Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application' | Select-Object Name
           ./scripts/try-ads.ps1 -Program program/${{ matrix.round }}/rustysearch.exe -Output try/ads
       - if: always()
         uses: actions/upload-artifact@v4
