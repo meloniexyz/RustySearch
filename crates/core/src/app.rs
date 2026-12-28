@@ -49,6 +49,7 @@ const REST: Duration = Duration::from_secs(3 * 60);
 const USE_CHECK: Duration = Duration::from_secs(30);
 /// The same for a window in front whose page rests, as nothing else tells when it is used again.
 const REST_CHECK: Duration = Duration::from_secs(1);
+const USE_ROUNDING: Duration = Duration::from_millis(200);
 /// The memory limit leaves a tab alone for this long, as people often go right back.
 const MEMORY_GRACE: Duration = Duration::from_secs(60);
 /// When to look for updates: soon, but not while the first pages load, and then now and again.
@@ -1937,7 +1938,8 @@ impl BrowserWindow {
         let front = unused.is_some();
         self.use_check_at = now + USE_CHECK;
         if let Some(used) = unused.and_then(|unused| now.checked_sub(unused))
-            && used > self.used_at
+            // Two answers about the same key press differ by some milliseconds.
+            && used > self.used_at + USE_ROUNDING
         {
             self.used(shared, used);
         }
