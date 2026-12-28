@@ -1,0 +1,45 @@
+name: Opening (temporary)
+on:
+  push:
+    branches: [claude/project-thread-rsv4af]
+permissions:
+  contents: read
+jobs:
+  opening:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: opening
+      - run: cargo build --locked --release
+      - name: Get the rest
+        shell: pwsh
+        run: |
+          ./scripts/get-ublock.ps1 -Output target/release/ublock
+          gh release download --pattern RustySearchSetup.exe --dir $env:RUNNER_TEMP
+          Start-Process "$env:RUNNER_TEMP\RustySearchSetup.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          Invoke-WebRequest 'https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe' -OutFile "$env:RUNNER_TEMP\brave.exe"
+          Start-Process "$env:RUNNER_TEMP\brave.exe" -Wait
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+          Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
+      - name: Measure
+        shell: pwsh
+        run: |
+          $brave = "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe" |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          Get-Process rustysearch, brave -ErrorAction SilentlyContinue | Stop-Process -Force
+          $browsers = [ordered]@{
+            'This version' = 'target/release/rustysearch.exe'
+            'Newest release' = "$env:LOCALAPPDATA\Programs\RustySearch\rustysearch.exe"
+            Brave = $brave
+          }
+          ./scripts/measure-opening.ps1 -Browsers $browsers -Output try
+          Get-Content try/opening.md | Add-Content $env:GITHUB_STEP_SUMMARY

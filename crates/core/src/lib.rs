@@ -12,6 +12,7 @@ mod icons;
 mod import;
 pub mod launch;
 mod omnibox;
+pub mod opening;
 pub mod platform;
 mod reading;
 pub mod store;

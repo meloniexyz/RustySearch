@@ -19,6 +19,7 @@ use crate::engine::{
 use crate::favicons::Favicons;
 use crate::history::History;
 use crate::launch::{self, Args};
+use crate::opening;
 use crate::platform::MenuItem;
 use crate::reading::{self, Command, Shown};
 use crate::store::{
@@ -51,6 +52,7 @@ pub type MakeParts =
 
 /// Runs the browser until the user closes it or switches engine.
 pub fn run(kind: EngineKind, make: MakeParts) {
+    opening::note("started");
     let args = Args::parse(std::env::args().skip(1));
     let store = match Store::open() {
         Ok(store) => store,
@@ -95,6 +97,7 @@ pub fn run(kind: EngineKind, make: MakeParts) {
         }
     }
 
+    opening::note("checked");
     let event_loop = EventLoop::new().expect("the event loop starts once");
     let waker = Waker::new(event_loop.create_proxy());
     let mut app = App {
@@ -326,7 +329,9 @@ impl Browser {
         let store = app.store.clone();
         let settings = store.settings();
         let place = store.window();
+        opening::note("read the settings");
         let window = create_window(event_loop, &settings, place)?;
+        opening::note("made the window");
         // An update makes the shortcuts anew, without an icon of their own. Windows then goes on showing
         // the picture it once kept for the program, which can be one of an older version.
         set_shortcut_icon(settings.app_icon);
@@ -337,6 +342,7 @@ impl Browser {
             painter,
             new_painter,
         } = make(event_loop, window.clone(), app.waker.clone(), &store)?;
+        opening::note("made the engine");
         engine.set_dark(settings.theme == Theme::Dark);
         engine.set_block_ads(settings.block_ads);
         engine.set_reduce_motion(settings.low_end);
@@ -401,7 +407,9 @@ impl Browser {
             windows: vec![first],
             shared,
         };
+        opening::note("made the interface");
         browser.windows[0].open(&mut browser.shared, place);
+        opening::note("showed the window");
         for other in saved.others {
             let tabs = Tabs::restore(other.session.clone());
             match browser.new_window(event_loop, tabs, other.place) {
@@ -881,6 +889,7 @@ impl BrowserWindow {
     fn open(&mut self, shared: &mut Shared, place: Option<WindowPlace>) {
         // The first frame works out where the page goes, so it has to come before the page.
         self.draw(shared);
+        opening::note("drew the window");
         self.show_active_page(shared);
         if self.tabs.active().is_blank() {
             self.editing.focus_address();
@@ -1849,6 +1858,7 @@ impl BrowserWindow {
         };
         if title != self.title {
             self.window.set_title(&title);
+            opening::note("set the title");
             self.title = title;
         }
     }

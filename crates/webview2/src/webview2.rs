@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustysearch_core::opening;
 use rustysearch_core::{
     Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, Shown, TabId,
     Waker,
@@ -616,6 +617,7 @@ impl Inner {
         let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
             move |result, environment| {
                 inner.environment_requested.set(false);
+                opening::note("WebView2 answered");
                 match (result, environment) {
                     (Ok(()), Some(environment)) => {
                         if let Ok(version) =
@@ -693,6 +695,7 @@ impl Inner {
         parent: HWND,
         controller: ICoreWebView2Controller,
     ) -> Result<()> {
+        opening::note("got a page");
         let page = OpenPage {
             webview: unsafe { controller.CoreWebView2()? },
             controller,
@@ -750,6 +753,7 @@ impl Inner {
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
             move |result, _| {
                 report("add the scripts", result);
+                opening::note("added the scripts");
                 // The tab may have been closed in the meantime.
                 match inner.page(tab) {
                     Some(page) => inner.open_first(tab, &page, start),
@@ -1012,6 +1016,7 @@ impl Inner {
     }
 
     fn blocker_loaded(self: &Rc<Self>, blocker: Option<ICoreWebView2BrowserExtension>) {
+        opening::note("found the ad blocker");
         let before = self.blocker.replace(Blocker::Loaded(blocker));
         let inner = self.clone();
         self.apply_blocker(Some(Box::new(move || {
@@ -1213,6 +1218,7 @@ impl Inner {
             let inner = self.clone();
             webview.add_ContentLoading(
                 &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                    opening::note("loads the page");
                     inner.send(Event::Reading(tab, Shown::Page));
                     Ok(())
                 })),
@@ -1297,10 +1303,13 @@ impl Inner {
                             inner.background_click.set(Some(Instant::now()));
                         }
                         Some(Ok(message)) if message == STARTED => tells_when_drawn.set(true),
-                        Some(Ok(message)) if message == DRAWN => report(
-                            "lighten the page",
-                            set_background(&controller, 255, 255, 255),
-                        ),
+                        Some(Ok(message)) if message == DRAWN => {
+                            opening::note("drew the page");
+                            report(
+                                "lighten the page",
+                                set_background(&controller, 255, 255, 255),
+                            );
+                        }
                         _ => {}
                     }
                     Ok(())
