@@ -27,10 +27,6 @@ jobs:
       - name: Use the window without a title bar
         shell: pwsh
         run: ./scripts/try-window.ps1 -Program target/release/rustysearch.exe -Output try/window
-      - name: Temporary, count white flashes
-        shell: pwsh
-        continue-on-error: true
-        run: ./scripts/temporary-flash.ps1 -Program target/release/rustysearch.exe -Output flash
       - name: Give tabs their own windows
         shell: pwsh
         run: ./scripts/try-tab-windows.ps1 -Program target/release/rustysearch.exe -Output try/tab-windows
