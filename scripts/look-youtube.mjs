@@ -63,6 +63,7 @@ for (const video of ["kJQP7kiw5Fk", "JGwWNGJdvx8", "OPf0YbXqDm0"]) {
   const steps = [];
   let played = 0;
   let adSeconds = 0;
+  let result0;
   // Ways to get a video going that did not start, tried one after the other.
   const ways = [
     ["playVideo", `document.querySelector("#movie_player").playVideo()`],
@@ -77,7 +78,6 @@ for (const video of ["kJQP7kiw5Fk", "JGwWNGJdvx8", "OPf0YbXqDm0"]) {
       returnByValue: true, userGesture: true,
       expression: `(() => {
         const player = document.querySelector("#movie_player"), video = player?.querySelector("video");
-        if (video?.paused) video.play().catch(() => {});
         return { page: document.readyState, seen: document.visibilityState, player: player?.getPlayerState?.(), ad: !!player?.matches(".ad-showing, .ad-interrupting"),
           time: video?.currentTime, ready: video?.readyState, net: video?.networkState, error: video?.error?.message, buffered: video?.buffered.length ? video.buffered.end(0) : 0,
           status: player?.getPlayerResponse?.()?.playabilityStatus?.status };
@@ -85,24 +85,25 @@ for (const video of ["kJQP7kiw5Fk", "JGwWNGJdvx8", "OPf0YbXqDm0"]) {
     });
     const now = answer?.result?.value;
     steps.push(now ? Object.values(now).map((v) => (typeof v === "number" ? +v.toFixed(1) : v ?? "-")).join(" ") : String(answer).slice(0, 60));
-    if (second >= 6 && !played && !adSeconds && !now?.time && (second - 6) % 4 === 0 && tried.length < 3) {
+    if (second >= 6 && !played && !adSeconds && !now?.time && (second - 6) % 4 === 0 && tried.length < 0) {
       const [name, code] = ways[number++ % ways.length];
       tried.push(`${second + 1} s ${name}`);
       net.push(`${at()} TRY ${name}`);
       await send("Runtime.evaluate", { userGesture: true, expression: code });
     }
     if (now?.ad) adSeconds++;
-    else played = Math.max(played, now?.time ?? 0);
+    else if (now?.time > 0.2) result0 ??= second + 1;
+    if (!now?.ad) played = Math.max(played, now?.time ?? 0);
   }
   const about = (await send("Runtime.evaluate", { returnByValue: true, expression: `(() => {
     const answer = document.querySelector("#movie_player")?.getPlayerResponse?.();
     return { player: [...document.scripts].find((s) => s.src.includes("base.js"))?.src.match(/player\\/(.*?)\\.vflset/)?.[1], ads: answer?.adPlacements?.length ?? 0, slots: answer?.adSlots?.length ?? 0,
       sabr: !!answer?.streamingData?.serverAbrStreamingUrl, agent: window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client?.userAgent?.slice(0, 90), signedIn: window.ytcfg?.get?.("LOGGED_IN") };
   })()` }))?.result?.value;
-  const result = { video, played: +played.toFixed(1), adSeconds, tried: tried.join(", "), ...about };
+  const result = { video, played: +played.toFixed(1), adSeconds, startedAt: result0, tried: tried.join(", "), ...about };
   result.video = video;
   result.playback = net.filter((line) => line.includes("videoplayback") || line.includes("ASKED")).slice(0, 8);
-  if (played < 10) Object.assign(result, { navigate, steps, net: net.slice(0, 60), unanswered: [...requests.values()].slice(0, 25).map((r) => `${r.since} ${r.type} ${r.state} ${short(r.url)}`) });
+  if (!(result0 <= 3)) Object.assign(result, { navigate, steps, net: net.slice(0, 60), unanswered: [...requests.values()].slice(0, 25).map((r) => `${r.since} ${r.type} ${r.state} ${short(r.url)}`) });
   results.push(result);
   console.log(result);
 }

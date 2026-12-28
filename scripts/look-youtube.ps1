@@ -5,7 +5,7 @@ New-Item -ItemType Directory -Force $Output | Out-Null
 $Output = (Resolve-Path $Output).Path
 $env:RUSTYSEARCH_INSTANCE = 'look-youtube'
 $env:RUST_LOG = 'info'
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333 --mute-audio --autoplay-policy=no-user-gesture-required'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333 --mute-audio --autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows'
 $names = @($Browsers.Keys)
 try {
     for ($round = 0; $round -lt $Rounds; $round++) {

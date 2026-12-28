@@ -11,7 +11,7 @@ $Output = (Resolve-Path $Output).Path
 $env:RUSTYSEARCH_DATA = Join-Path $Output 'data'
 $env:RUSTYSEARCH_INSTANCE = 'try-ads'
 $env:RUST_LOG = 'info'
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333 --mute-audio --autoplay-policy=no-user-gesture-required'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333 --mute-audio --autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion'
 try {
     foreach ($state in 'on', 'off') {
         New-Item -ItemType Directory -Force $env:RUSTYSEARCH_DATA | Out-Null
