@@ -329,6 +329,13 @@ impl Tabs {
         self.candidates().map(|tab| tab.hidden_since + after).min()
     }
 
+    /// The background tab that has been idle the longest, and since when.
+    pub fn quietest(&self) -> Option<(Instant, TabId)> {
+        self.candidates()
+            .map(|tab| (tab.hidden_since, tab.id))
+            .min()
+    }
+
     /// Background tabs that have been idle for `after`, and whose pages still run.
     pub fn restless(&self, now: Instant, after: Duration) -> Vec<TabId> {
         self.running()
@@ -549,6 +556,22 @@ mod tests {
         assert!(tabs.sleepy(later, Duration::from_secs(120)).is_empty());
         tabs.list[0].downloading = true;
         assert!(tabs.sleepy(later, Duration::from_secs(30)).is_empty());
+    }
+
+    #[test]
+    fn the_tab_left_first_is_the_quietest() {
+        let mut tabs = three();
+        assert_eq!(tabs.quietest(), None, "no tab has a page");
+        let start = Instant::now();
+        for (tab, seconds) in tabs.list.iter_mut().zip([20, 0, 10]) {
+            tab.awake = true;
+            tab.hidden_since = start + Duration::from_secs(seconds);
+        }
+        // The second tab is the active one.
+        tabs.active = 1;
+        assert_eq!(tabs.quietest().map(|(_, id)| id), Some(tabs.list[2].id));
+        tabs.list[2].audio = true;
+        assert_eq!(tabs.quietest().map(|(_, id)| id), Some(tabs.list[0].id));
     }
 
     #[test]

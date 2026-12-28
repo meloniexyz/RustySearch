@@ -40,6 +40,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - Background tabs stand still after a minute, which leaves the processor and most of the memory to other
   programs, and go on as they were when you open them. After 15 minutes they go to sleep, which frees
   their memory for good. Tabs that play sound or download something stay awake
+- A memory limit, 2 GB unless you change it: above it, the background tabs you left first go to sleep early
 - Low-end mode for weaker PCs, in Settings: tabs stand still after 15 seconds and sleep after 2 minutes,
   and tabs and pages leave out animations
 - Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list

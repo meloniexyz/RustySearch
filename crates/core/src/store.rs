@@ -98,6 +98,9 @@ pub struct Settings {
     pub block_ads: bool,
     /// Minutes before a background tab is put to sleep. Zero means never.
     pub sleep_after: u32,
+    /// Megabytes that RustySearch may take before the oldest background tabs sleep early. Zero means no
+    /// limit.
+    pub memory_limit: u32,
     /// Trades comfort for less work, for weaker PCs.
     pub low_end: bool,
     pub restore_tabs: bool,
@@ -120,6 +123,7 @@ impl Default for Settings {
             search: SearchEngine::default(),
             block_ads: true,
             sleep_after: 15,
+            memory_limit: 2000,
             low_end: false,
             restore_tabs: true,
             bookmarks_sidebar: false,
@@ -143,6 +147,13 @@ impl Settings {
             (false, minutes) => minutes,
         };
         Some(Duration::from_secs(u64::from(minutes) * 60))
+    }
+
+    /// How many bytes RustySearch may take before background tabs sleep early. `None` means any number,
+    /// which people who want their tabs to go on get too.
+    pub fn memory_limit(&self) -> Option<u64> {
+        self.sleep_delay()?;
+        (self.memory_limit > 0).then(|| u64::from(self.memory_limit) * 1024 * 1024)
     }
 
     /// How long a tab stays in the background before its page stands still. `None` means forever, for
@@ -362,6 +373,21 @@ mod tests {
         };
         assert_eq!(awake.pause_delay(), None);
         assert!(Settings::default().pause_delay().is_some());
+    }
+
+    #[test]
+    fn the_memory_limit_leaves_tabs_alone_that_never_sleep() {
+        let limit = |memory_limit, sleep_after| {
+            let settings = Settings {
+                memory_limit,
+                sleep_after,
+                ..Settings::default()
+            };
+            settings.memory_limit()
+        };
+        assert_eq!(limit(1000, 15), Some(1000 * 1024 * 1024));
+        assert_eq!(limit(0, 15), None);
+        assert_eq!(limit(1000, 0), None);
     }
 
     #[test]

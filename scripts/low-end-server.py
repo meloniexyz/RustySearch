@@ -1,4 +1,4 @@
-"""Serves the page for try-low-end.ps1 on port 9335, and a file that takes 90 seconds to download."""
+"""Serves the page for try-low-end.ps1 and try-memory-limit.ps1 on port 9335, and a file that takes 90 seconds to download."""
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

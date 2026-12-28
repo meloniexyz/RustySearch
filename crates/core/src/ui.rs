@@ -1597,6 +1597,25 @@ fn settings(ui: &mut Ui, view: &View, palette: Palette, actions: &mut Vec<Action
                             );
                         },
                     );
+                    setting(
+                        ui,
+                        palette,
+                        "Memory limit",
+                        "Above this, the background tabs you left first go to sleep early. The page in front, tabs you left less than a minute ago, and tabs that play sound or download are left alone.",
+                        |ui| {
+                            choice(
+                                ui,
+                                "memory limit",
+                                &mut changed.memory_limit,
+                                &[
+                                    (1000, "1 GB"),
+                                    (2000, "2 GB"),
+                                    (4000, "4 GB"),
+                                    (0, "No limit"),
+                                ],
+                            );
+                        },
+                    );
                     if let Some(memory) = view.memory {
                         setting(
                             ui,
