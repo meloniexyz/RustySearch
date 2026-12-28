@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        round: [1, 2, 3, 4]
+        round: [full, hashed]
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
@@ -24,6 +24,8 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
           Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
-          $browsers = [ordered]@{}
-          foreach ($n in 'full', 'small', 'hashed', 'inert', 'nomatch', 'noscriptlets') { $browsers[$n] = "program/$n/rustysearch.exe" }
-          ./scripts/measure-opening.ps1 -Browsers $browsers -Output try -Openings 20
+          ./scripts/try-ads.ps1 -Program program/${{ matrix.round }}/rustysearch.exe -Output try/ads
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.round }}
+          path: program/${{ matrix.round }}
