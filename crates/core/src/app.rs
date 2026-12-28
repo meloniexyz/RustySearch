@@ -25,7 +25,7 @@ use crate::reading::{self, Command, Shown};
 use crate::store::{
     Bookmark, SavedWindow, SavedWindows, Session, Settings, Store, Theme, WindowPlace,
 };
-use crate::tabs::Tabs;
+use crate::tabs::{Tab, Tabs};
 use crate::theme::{self, Palette};
 use crate::ui::{self, Action, Editing, View};
 use crate::update::{self, Installer, Status, Updater};
@@ -369,6 +369,16 @@ impl Browser {
             }
         }
 
+        let zoom = store.zoom();
+        // Opening a link or switching engine has a page to show, so the setup waits.
+        let welcome = !settings.welcomed && !app.args.switched && app.args.url.is_none();
+        // WebView2 takes longer to start than everything below, and can do so in the meantime. Servo
+        // needs to know the size of the page first, which the first drawing works out.
+        if app.kind == EngineKind::WebView2 && !welcome && !tabs.active().is_blank() {
+            wake(engine.as_mut(), &zoom, window.id(), tabs.active_mut());
+            opening::note("asked for the page");
+        }
+
         let updater = Updater::new(&store, app.waker.clone());
         let update_check_at = (updater.is_some() && settings.auto_update)
             .then(|| Instant::now() + FIRST_UPDATE_CHECK);
@@ -378,7 +388,7 @@ impl Browser {
             kind: app.kind,
             bookmarks: store.bookmarks(),
             history: store.history(),
-            zoom: store.zoom(),
+            zoom,
             store,
             settings,
             leaving: None,
@@ -397,8 +407,7 @@ impl Browser {
         let asleep = first.tabs.iter().map(|tab| tab.url.as_str());
         let asleep = asleep.chain(others.map(|tab| tab.url.as_str()));
         first.favicons.fetch(asleep, app.waker.clone());
-        // Opening a link or switching engine has a page to show, so the setup waits.
-        if !shared.settings.welcomed && !app.args.switched && app.args.url.is_none() {
+        if welcome {
             first.editing.welcome = Some(Welcome::new(import::find_installed()));
         }
 
@@ -1650,16 +1659,8 @@ impl BrowserWindow {
         if page.is_some() {
             tab.paused = false;
         }
-        if let Some(id) = page
-            && !tab.awake
-        {
-            tab.awake = true;
-            tab.crashed = false;
-            shared.engine.open(window, id, &tab.url);
-            shared.engine.set_zoom(id, shared.zoom.get(&tab.url));
-            if tab.muted {
-                shared.engine.set_muted(id, true);
-            }
+        if page.is_some() && !tab.awake {
+            wake(shared.engine.as_mut(), &shared.zoom, window, tab);
         }
         if page != self.shown {
             self.shown = page;
@@ -1920,6 +1921,17 @@ fn saved_windows(mut saved: SavedWindows, all: bool, several: bool) -> SavedWind
         first.tabs.sort_by_key(|tab| !tab.pinned);
     }
     saved
+}
+
+/// Gives a tab a live page.
+fn wake(engine: &mut dyn Engine, zoom: &Zoom, window: WindowId, tab: &mut Tab) {
+    tab.awake = true;
+    tab.crashed = false;
+    engine.open(window, tab.id, &tab.url);
+    engine.set_zoom(tab.id, zoom.get(&tab.url));
+    if tab.muted {
+        engine.set_muted(tab.id, true);
+    }
 }
 
 /// Marks a tab as having no live page.

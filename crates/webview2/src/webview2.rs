@@ -46,8 +46,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_HIDE, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, IsWindowVisible,
-    OBJID_WINDOW, SetForegroundWindow, WINEVENT_OUTOFCONTEXT,
+    DispatchMessageW, EVENT_OBJECT_HIDE, GA_ROOTOWNER, GetAncestor, GetForegroundWindow,
+    IsWindowVisible, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_QS_POSTMESSAGE, PM_REMOVE,
+    PeekMessageW, QS_POSTMESSAGE, SetForegroundWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{BOOL, HSTRING, Interface, Owned, PCWSTR, PWSTR, Result, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -80,6 +81,9 @@ const BACKGROUND_CLICK: &str = "rustysearch:background";
 const STARTED: &str = "rustysearch:started";
 const DRAWN: &str = "rustysearch:drawn";
 const CLICK_TIME: Duration = Duration::from_secs(2);
+
+/// How long the window may wait for WebView2 to answer before it goes on.
+const ENVIRONMENT_LIMIT: Duration = Duration::from_millis(100);
 
 /// Larger site icons are not worth their memory.
 const ICON_LIMIT: usize = 1024 * 1024;
@@ -651,6 +655,34 @@ impl Inner {
             self.environment_requested.set(false);
             self.fail(&error);
         }
+        self.wait_for_environment();
+    }
+
+    /// The answer comes as a message to this thread, almost at once. Taking it here lets WebView2 start
+    /// its processes while the window is still being drawn, and not only after that.
+    fn wait_for_environment(&self) {
+        let started = Instant::now();
+        while self.environment_requested.get() {
+            let left = ENVIRONMENT_LIMIT.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                // It comes in the usual way then.
+                return;
+            }
+            unsafe {
+                // Only what was posted: winit cannot draw a window while it is busy with another event.
+                let mut message = MSG::default();
+                while self.environment_requested.get()
+                    && PeekMessageW(&mut message, None, 0, 0, PM_REMOVE | PM_QS_POSTMESSAGE)
+                        .as_bool()
+                {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                if self.environment_requested.get() {
+                    MsgWaitForMultipleObjects(None, false, left.as_millis() as u32, QS_POSTMESSAGE);
+                }
+            }
+        }
     }
 
     fn create_page(self: &Rc<Self>, environment: &ICoreWebView2Environment, tab: TabId) {
@@ -748,6 +780,9 @@ impl Inner {
             self.export_from(&page);
             return Ok(());
         }
+        opening::note("prepared the page");
+        // This and the scripts take a moment each, so they go side by side.
+        self.load_blocker(&page);
         let inner = self.clone();
         let webview = page.webview.clone();
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
@@ -786,28 +821,12 @@ impl Inner {
     }
 
     /// Opens the first address of a page, once the ad blocker is there.
-    fn open_first(self: &Rc<Self>, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
-        let first = {
-            let mut blocker = self.blocker.borrow_mut();
-            match &mut *blocker {
-                Blocker::Loaded(_) => {
-                    drop(blocker);
-                    return self.begin(tab, page, start);
-                }
-                Blocker::Loading(waiting) => {
-                    waiting.push((tab, start));
-                    false
-                }
-                Blocker::NotLoaded => {
-                    *blocker = Blocker::Loading(vec![(tab, start)]);
-                    true
-                }
-            }
-        };
-        if first {
-            self.load_blocker(page);
+    fn open_first(&self, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
+        if let Blocker::Loading(waiting) = &mut *self.blocker.borrow_mut() {
+            waiting.push((tab, start));
+            return Ok(());
         }
-        Ok(())
+        self.begin(tab, page, start)
     }
 
     fn begin(&self, tab: TabId, page: &OpenPage, start: Start) -> Result<()> {
@@ -846,8 +865,12 @@ impl Inner {
     }
 
     /// Finds the ad blocker in the profile, or adds it. WebView2 remembers it, and forgets it again
-    /// when an update of RustySearch changes its files.
+    /// when an update of RustySearch changes its files. The first page does this for all of them.
     fn load_blocker(self: &Rc<Self>, page: &OpenPage) {
+        if !matches!(*self.blocker.borrow(), Blocker::NotLoaded) {
+            return;
+        }
+        self.blocker.replace(Blocker::Loading(Vec::new()));
         let folder = std::env::current_exe()
             .ok()
             .and_then(|program| Some(program.parent()?.join(BLOCKER_FOLDER)))

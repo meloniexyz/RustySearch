@@ -43,8 +43,16 @@ function Open-Browser($Browser) {
     [Shown]::Wait($Browser.Process.Id, 'Speed start', $clock, 60000)
 }
 function Close-Browser($Browser) {
-    [Shown]::Close($Browser.Process.Id)
-    if (-not $Browser.Process.WaitForExit(15000)) { throw "$($Browser.Name) did not close" }
+    # A browser that is still busy with its first opening can miss the first time.
+    for ($try = 0; $try -lt 5; $try++) {
+        [Shown]::Close($Browser.Process.Id)
+        if ($Browser.Process.WaitForExit(4000)) { break }
+    }
+    if (-not $Browser.Process.HasExited) {
+        "$($Browser.Name) had to be ended" | Out-Host
+        $Browser.Process.Kill()
+        $Browser.Process.WaitForExit()
+    }
     # The processes of its web engine take a moment longer.
     Start-Sleep -Milliseconds 1500
 }
