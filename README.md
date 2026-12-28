@@ -108,6 +108,9 @@ release and Brave on GitHub's machines, and puts a table in its summary.
 `scripts/measure-opening.ps1` looks closer at the opening alone: how long it takes until the first page is
 really on the screen. Differences of a few hundredths of a second only show with 15 openings or more.
 
+`scripts/try-ads.ps1` visits real sites and YouTube videos with ad blocking on and off, and counts the ads that
+get through. Run it on a normal PC, because YouTube asks GitHub's machines to sign in.
+
 ## Releasing
 
 Raise `version` in [`Cargo.toml`](Cargo.toml) and merge to `main`. The build then publishes the installer
@@ -124,7 +127,8 @@ it the next time RustySearch is opened. A merge that leaves the version alone pu
 | `installer` | The installer and its pictures |
 
 [uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home) is a separate program by Raymond Hill,
-under the GPLv3. The installer puts an unchanged copy of it, with its licence, in the `ublock` folder.
+under the GPLv3. The installer puts a copy of it, with its licence, in the `ublock` folder. One rule is changed,
+in `scripts/get-ublock.ps1`, so that it does not block YouTube's videos from 15 January 2027.
 
 Everything is saved in `%LOCALAPPDATA%\RustySearch`. When you switch engine, cookies pass through a file
 that is encrypted for your Windows account and deleted as soon as it has been read. Servo itself keeps

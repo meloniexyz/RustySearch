@@ -34,6 +34,10 @@ function evaluate(expression) {
   });
 }
 
+// One rule of the ad blocker blocks made-up video addresses by their expiry time. It has to let the times of
+// real ones through, also those of the coming year, as the filters only change with a new RustySearch.
+const expiries = [0, 30, 90, 365].map((days) => Math.floor(Date.now() / 1000) + days * 86400);
+
 // The ad list may only be put there once the page has loaded. Before that, the ad blocker's script
 // would find it, and watch this one instead of the one that YouTube sets.
 const look = `(async () => {
@@ -43,6 +47,8 @@ const look = `(async () => {
   return {
     page: location.href,
     adHost: await reach("https://googleads.g.doubleclick.net/pagead/id"),
+    madeUpVideo: await reach("https://redirector.googlevideo.com/videoplayback?expire=4802073498&id=1"),
+    videos: (await Promise.all(${JSON.stringify(expiries)}.map((time) => reach("https://redirector.googlevideo.com/videoplayback?expire=" + time + "&id=1")))).join(" "),
     otherHost: await reach("https://www.youtube.com/robots.txt"),
     adPlacements: window.ytInitialPlayerResponse.adPlacements?.length ?? 0,
     hidesAv1: localStorage.getItem("rustysearch-hide-av1"),
@@ -52,8 +58,9 @@ const look = `(async () => {
 let last = null;
 for (let second = 0; second < 30; second++) {
   last = await evaluate(look);
-  const blocked = last && last.otherHost && !last.adHost && last.adPlacements === 0;
-  const open = last && last.otherHost && last.adHost && last.adPlacements === 1;
+  const videos = last && last.otherHost && !last.videos.includes("false");
+  const blocked = videos && !last.adHost && !last.madeUpVideo && last.adPlacements === 0;
+  const open = videos && last.madeUpVideo && last.adHost && last.adPlacements === 1;
   if ((wanted ? blocked : open) && last.hidesAv1) {
     console.log(`Ad blocking is ${wanted ? "on" : "off"} on YouTube:`, last);
     process.exit(0);

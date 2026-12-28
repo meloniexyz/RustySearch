@@ -19,14 +19,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download 52241571014 -R $env:GITHUB_REPOSITORY -n webview2-program -D program/full
-          npm install --prefix tools esbuild@0.28.2
-          python scripts/variants-try.py
-          if ($LASTEXITCODE) { exit 1 }
-          Invoke-WebRequest 'https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe' -OutFile "$env:RUNNER_TEMP\brave.exe"
-          Start-Process "$env:RUNNER_TEMP\brave.exe" -Wait
-          ./scripts/look-youtube.ps1 -Browsers ([ordered]@{ on = "program/full/rustysearch.exe"; off = "program/full/rustysearch.exe"; brave = "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe" }) -Output try -Rounds 1
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.round }}
-          path: program/${{ matrix.round }}
+          ./scripts/get-ublock.ps1 -Output patched
+          # Old rules first, which have to fail, then the new ones over them with the same profile.
+          Copy-Item scripts/try-blocker.ps1 scripts/try-twice.ps1
+          $text = Get-Content scripts/try-twice.ps1 -Raw
+          $text = $text.Replace("foreach (`$start in 'new', 'again', 'off')", "foreach (`$start in 'again')").Replace('Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue', '')
+          Set-Content scripts/try-twice.ps1 $text
+          pwsh -File scripts/try-twice.ps1 -Program program/full/rustysearch.exe -Output try/twice
+          "OLD RULES ended with $LASTEXITCODE"
+          Start-Sleep 5
+          Remove-Item program/full/ublock -Recurse -Force
+          Copy-Item patched program/full/ublock -Recurse
+          pwsh -File scripts/try-twice.ps1 -Program program/full/rustysearch.exe -Output try/twice
+          "NEW RULES ended with $LASTEXITCODE"
+          pwsh -File scripts/try-blocker.ps1 -Program program/full/rustysearch.exe -Output try/fresh
+          "FRESH ended with $LASTEXITCODE"
