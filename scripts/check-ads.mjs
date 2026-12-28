@@ -111,7 +111,6 @@ for (const video of VIDEOS) {
     await sleep(1000);
     const now = await evaluate(`(() => {
       const player = document.querySelector("#movie_player"), video = player?.querySelector("video");
-      if (video?.paused) video.play().catch(() => {});
       return {
         title: document.title,
         ad: !!player?.matches(".ad-showing, .ad-interrupting"),

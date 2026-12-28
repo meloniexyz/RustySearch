@@ -40,33 +40,3 @@
     return { ...info, configuration, supported: false, smooth: false, powerEfficient: false };
   };
 })();
-
-// Now and then YouTube leaves a video that was just opened on its still image, with blocking ads on or off.
-// Its own play button gets it going then, so this presses it, once for each video.
-(() => {
-  if (location.hostname !== "www.youtube.com" || window !== window.top) return;
-  const READY = 5;
-  let pressed = null;
-  let looking = 0;
-  const look = () => {
-    clearInterval(looking);
-    let waited = 0;
-    let looks = 0;
-    looking = setInterval(() => {
-      const video = location.pathname === "/watch" && new URLSearchParams(location.search).get("v");
-      if (!video || video === pressed || ++looks > 20) return clearInterval(looking);
-      const player = document.getElementById("movie_player");
-      const state = player?.getPlayerState?.();
-      // A video that plays, loads or was paused once is none of this script's business any more.
-      if (state > 0 && state !== READY) pressed = video;
-      // A tab in the background waits until someone looks at it.
-      waited = state === READY && document.visibilityState === "visible" ? waited + 1 : 0;
-      if (waited < 3) return;
-      pressed = video;
-      player.playVideo();
-    }, 1000);
-  };
-  document.addEventListener("DOMContentLoaded", look);
-  document.addEventListener("yt-navigate-finish", look);
-  document.addEventListener("visibilitychange", look);
-})();
