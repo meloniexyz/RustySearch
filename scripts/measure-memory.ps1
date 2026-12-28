@@ -1,6 +1,6 @@
 # Measures the memory a browser uses while someone reads a few pages, a while after that, and while its
 # window is minimised. Every variant opens the same pages with a new profile, one after the other. The web
-# changes from hour to hour, so only compare numbers from the same run. Takes about 10 minutes for each.
+# changes from hour to hour, so only compare numbers from the same run. Takes about 13 minutes for each.
 #   scripts\measure-memory.ps1 -Output try -Variants @{ New = @{ Program = 'rustysearch.exe' } }
 # A variant can also have Settings, for settings.json, and Environment, for environment variables.
 param(
@@ -23,7 +23,7 @@ $pages = @(
     'https://en.wikipedia.org/wiki/Web_browser'
 )
 . "$PSScriptRoot/shown.ps1"
-Add-Type -Namespace Native -Name Windows -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);'
+Add-Type -Namespace Native -Name Windows -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how); [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);'
 
 # The memory is what Task Manager shows, added up for each kind of process.
 function Get-Memory($Process) {
@@ -82,9 +82,19 @@ foreach ($name in $Variants.Keys) {
             foreach ($look in 1..3) { Start-Sleep 4; $reading += (Get-Memory $browser).Used }
         }
         "While reading: $($reading -join ' ')" | Out-Host
-        Start-Sleep 150
+        # The page in front rests after 3 minutes, and RustySearch looks every 30 seconds.
+        Start-Sleep 220
         $left = Get-Memory $browser
         "Left alone: $($left.Used) MB: $($left.Kinds)" | Out-Host
+
+        # Someone comes back.
+        $null = (New-Object -ComObject WScript.Shell).AppActivate($browser.Id)
+        [Native.Windows]::mouse_event(1, 5, 5, 0, [IntPtr]::Zero)
+        Start-Sleep 10
+        $back = Get-Memory $browser
+        "Used again: $($back.Used) MB: $($back.Kinds)" | Out-Host
+        $rests = @(Select-String -Path "$data-log.txt" -Pattern 'rests: (\w+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        if ($rests -and $rests[-1] -ne 'false') { throw 'the page still rests when someone is back' }
 
         $browser.Refresh()
         $null = [Native.Windows]::ShowWindow($browser.MainWindowHandle, 6)
@@ -100,6 +110,7 @@ foreach ($name in $Variants.Keys) {
             'Reading, average' = [math]::Round(($reading | Measure-Object -Average).Average)
             'Reading, highest' = ($reading | Measure-Object -Maximum).Maximum
             'Left alone' = $left.Used
+            'Used again' = $back.Used
             'Minimised' = $minimized.Used
             'Minimised for a while' = $idle.Used
             'Committed at the end' = $idle.Committed

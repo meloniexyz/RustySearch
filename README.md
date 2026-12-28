@@ -38,12 +38,15 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - Opens where you left it, with the window at the same place and size
 - A dark theme by default, and a light one, based on the Feishin music player, with five accent colours
 - Seven app icons to choose from in Settings, for the taskbar, the desktop and the Start menu
-- Background tabs stand still after a minute, which leaves the processor and most of the memory to other
+- Background tabs stand still after 15 seconds, which leaves the processor and most of the memory to other
   programs, and go on as they were when you open them. After 15 minutes they go to sleep, which frees
   their memory for good. Tabs that play sound or download something stay awake
+- The page in front gives memory back once you have not used its window for 3 minutes, unless something
+  plays sound or fills the screen, and it goes on meanwhile. 5 minutes after you minimise the window, it
+  stands still too
 - A memory limit, 2 GB unless you change it: above it, the background tabs you left first go to sleep early
-- Low-end mode for weaker PCs, in Settings: tabs stand still after 15 seconds and sleep after 2 minutes,
-  and tabs and pages leave out animations
+- Low-end mode for weaker PCs, in Settings: background tabs sleep after 2 minutes, and tabs and pages
+  leave out animations
 - Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
 - On YouTube, lets the graphics card decode the video where it can, instead of the processor
 - Updates itself from this repository's releases when you open it. Settings can turn that off
@@ -105,6 +108,9 @@ needs LLVM and GStreamer, and the first build takes an hour or more. The steps a
 `scripts/measure-speed.ps1` compares browsers: how fast they open, and the memory and processor time they
 use with many tabs. The [Speed workflow](.github/workflows/speed.yml) runs it for this version, the newest
 release and Brave on GitHub's machines, and puts a table in its summary.
+
+`scripts/measure-memory.ps1` looks closer at memory: while someone reads, a while after that, and with the
+window minimised. The same workflow runs it.
 
 `scripts/measure-opening.ps1` looks closer at the opening alone: how long it takes until the first page is
 really on the screen. Differences of a few hundredths of a second only show with 15 openings or more.

@@ -327,18 +327,10 @@ impl Engine for WebView2 {
         });
     }
 
-    fn rest(&mut self, tab: TabId) {
-        let Ok(way) = std::env::var("RUSTYSEARCH_TRY_REST") else {
-            return;
-        };
-        self.with_page(tab, "let the page rest", |page| unsafe {
-            log::info!("tab {tab} rests: {way}");
-            let webview = page.webview.cast::<ICoreWebView2_19>()?;
-            webview.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)?;
-            if way == "pulse" {
-                webview.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)?;
-            }
-            Ok(())
+    fn set_resting(&mut self, tab: TabId, resting: bool) {
+        self.with_page(tab, "let the page rest", |page| {
+            log::debug!("tab {tab} rests: {resting}");
+            save_memory(page, resting)
         });
     }
 
@@ -653,9 +645,6 @@ impl Inner {
         let options = CoreWebView2EnvironmentOptions::default();
         let result = unsafe {
             options.set_are_browser_extensions_enabled(true);
-            if let Ok(flags) = std::env::var("RUSTYSEARCH_TRY_FLAGS") {
-                options.set_additional_browser_arguments(flags);
-            }
             CreateCoreWebView2EnvironmentWithOptions(
                 PCWSTR::null(),
                 &HSTRING::from(self.data.as_path()),
@@ -1087,15 +1076,7 @@ impl Inner {
                 page.controller.SetBounds(to_rect(pane.rect))?;
             }
             page.controller.SetIsVisible(visible)?;
-            // Older WebView2 versions do not have this.
-            if let Ok(webview) = page.webview.cast::<ICoreWebView2_19>() {
-                webview.SetMemoryUsageTargetLevel(if visible {
-                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-                } else {
-                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                })?;
-            }
-            Ok(())
+            save_memory(page, !visible)
         })();
         report("show or hide the page", result);
     }
@@ -1670,6 +1651,21 @@ fn shift_types_plus(key: u32, layout: HKL) -> bool {
     const KEEP_STATE: u32 = 4;
     let count = unsafe { ToUnicodeEx(key, 0, &held, &mut typed, KEEP_STATE, Some(layout)) };
     count == 1 && typed[0] == u16::from(b'+')
+}
+
+/// Lets WebView2 drop what a page can do without, and move the rest out of memory until it is needed.
+fn save_memory(page: &OpenPage, save: bool) -> Result<()> {
+    // Older WebView2 versions do not have this.
+    let Ok(webview) = page.webview.cast::<ICoreWebView2_19>() else {
+        return Ok(());
+    };
+    unsafe {
+        webview.SetMemoryUsageTargetLevel(if save {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        })
+    }
 }
 
 fn set_muted(page: &OpenPage, muted: bool) -> Result<()> {

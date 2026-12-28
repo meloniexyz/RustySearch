@@ -87,12 +87,15 @@ mod imp {
     use windows::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
+    use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Threading::{
         CreateMutexW, OpenMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex,
         SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_RBUTTON,
+    };
     use windows::Win32::UI::Shell::{
         AL_EFFECTIVE, AT_URLPROTOCOL, ApplicationAssociationRegistration, DefSubclassProc,
         FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserPinned,
@@ -102,12 +105,12 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GW_HWNDNEXT, GWL_EXSTYLE,
-        GWL_STYLE, GetCursorPos, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
-        GetWindowPlacement, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic, IsWindowVisible,
-        IsZoomed, MB_ICONERROR, MB_OK, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW,
-        NCCALCSIZE_PARAMS, PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SM_SWAPBUTTON,
-        SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        GWL_STYLE, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindow,
+        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HTCAPTION, HTCLIENT, HTTOP, IsIconic,
+        IsWindowVisible, IsZoomed, MB_ICONERROR, MB_OK, MF_ENABLED, MF_GRAYED, MF_SEPARATOR,
+        MF_STRING, MessageBoxW, NCCALCSIZE_PARAMS, PostMessageW, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
+        SM_SWAPBUTTON, SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
+        SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         SendMessageTimeoutW, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow,
         TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPLACEMENT, WM_COPYDATA, WM_MOUSEMOVE,
         WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WPF_RESTORETOMAXIMIZED, WS_EX_TRANSPARENT,
@@ -684,6 +687,22 @@ mod imp {
         Some(PhysicalPosition::new(point.x, point.y))
     }
 
+    /// How long ago the mouse or keyboard was used, if this window is the one in use.
+    pub fn unused_for(window: &winit::window::Window) -> Option<Duration> {
+        let mut last = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if handle(window)? != GetForegroundWindow() || !GetLastInputInfo(&mut last).as_bool() {
+                return None;
+            }
+            // Both count milliseconds and start over after 49 days.
+            let milliseconds = GetTickCount().wrapping_sub(last.dwTime);
+            Some(Duration::from_millis(milliseconds.into()))
+        }
+    }
+
     /// Whether the main mouse button is down at this moment.
     pub fn mouse_held() -> bool {
         unsafe {
@@ -945,6 +964,10 @@ mod imp {
     pub fn set_title_bar(_window: &winit::window::Window, _title_bar: TitleBar) {}
 
     pub fn pointer() -> Option<PhysicalPosition<i32>> {
+        None
+    }
+
+    pub fn unused_for(_window: &winit::window::Window) -> Option<Duration> {
         None
     }
 
