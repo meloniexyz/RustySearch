@@ -21,9 +21,9 @@ use webview2_com::{
     BrowserExtensionEnableCompletedHandler, ContainsFullScreenElementChangedEventHandler,
     ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
-    FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
-    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
+    FindStartCompletedHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
+    GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
@@ -38,8 +38,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F5, VK_F9, VK_F11, VK_LEFT,
-    VK_MENU, VK_NUMPAD0, VK_OEM_COMMA, VK_RIGHT, VK_SHIFT, VK_TAB,
+    GetKeyState, GetKeyboardLayout, HKL, SetFocus, ToUnicodeEx, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE,
+    VK_F5, VK_F9, VK_F11, VK_LEFT, VK_MENU, VK_NUMPAD0, VK_OEM_COMMA, VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -74,7 +74,8 @@ const SCRIPTS: &str = concat!(include_str!("youtube.js"), include_str!("links.js
 
 /// What `links.js` sends, and for how long that holds for the next new tab.
 const BACKGROUND_CLICK: &str = "rustysearch:background";
-const DRAWING: &str = "rustysearch:drawing";
+const STARTED: &str = "rustysearch:started";
+const DRAWN: &str = "rustysearch:drawn";
 const CLICK_TIME: Duration = Duration::from_secs(2);
 
 /// Larger site icons are not worth their memory.
@@ -1016,9 +1017,14 @@ impl Inner {
                 &mut token,
             )?;
 
+            // Pages without a background of their own expect white, or their text is hard to read. The
+            // page area turns white once they have drawn something, as it would flash before that.
+            let tells_when_drawn = Rc::new(Cell::new(false));
             let inner = self.clone();
+            let tells = tells_when_drawn.clone();
             webview.add_NavigationStarting(
                 &NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                    tells.set(false);
                     inner.send(Event::Loading(tab, true));
                     Ok(())
                 })),
@@ -1032,21 +1038,16 @@ impl Inner {
                 })),
                 &mut token,
             )?;
-            // Pages without a background of their own expect white, or their text is hard to read.
-            let controller = page.controller.clone();
-            webview.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
-                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
-                    set_background(&controller, 255, 255, 255)
-                })),
-                &mut token,
-            )?;
             let inner = self.clone();
             let controller = page.controller.clone();
+            let tells = tells_when_drawn.clone();
             webview.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
-                    // Not every file that opens in a tab gives the event above. The page that tells of
-                    // an error comes after this one, and is dark by itself.
-                    if args.is_some_and(|args| flag(|value| args.IsSuccess(value)).unwrap_or(true))
+                    // Our script does not run in every page. The one that tells of an error comes after
+                    // this event, and is dark by itself.
+                    if !tells.get()
+                        && args
+                            .is_some_and(|args| flag(|value| args.IsSuccess(value)).unwrap_or(true))
                     {
                         report(
                             "lighten the page",
@@ -1115,7 +1116,8 @@ impl Inner {
                         Some(Ok(message)) if message == BACKGROUND_CLICK => {
                             inner.background_click.set(Some(Instant::now()));
                         }
-                        Some(Ok(message)) if message == DRAWING => report(
+                        Some(Ok(message)) if message == STARTED => tells_when_drawn.set(true),
+                        Some(Ok(message)) if message == DRAWN => report(
                             "lighten the page",
                             set_background(&controller, 255, 255, 255),
                         ),
@@ -1386,12 +1388,23 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
         return Ok(Some(Shortcut::CloseReading));
     }
     let held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
-    Ok(Shortcut::from_key(
-        &name,
-        held(VK_CONTROL),
-        held(VK_SHIFT),
-        held(VK_MENU),
-    ))
+    let (ctrl, shift, alt) = (held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU));
+    if ctrl && shift && !alt && shift_types_plus(key, unsafe { GetKeyboardLayout(0) }) {
+        return Ok(Some(Shortcut::ZoomIn));
+    }
+    Ok(Shortcut::from_key(&name, ctrl, shift, alt))
+}
+
+/// Whether a key types a plus with Shift, as the 4 does on a Turkish keyboard. WebView2 only knows
+/// the keys that are for plus on most keyboards.
+fn shift_types_plus(key: u32, layout: HKL) -> bool {
+    let mut held = [0; 256];
+    held[usize::from(VK_SHIFT.0)] = 0x80;
+    let mut typed = [0; 4];
+    // Leaves an accent alone that waits for its letter.
+    const KEEP_STATE: u32 = 4;
+    let count = unsafe { ToUnicodeEx(key, 0, &held, &mut typed, KEEP_STATE, Some(layout)) };
+    count == 1 && typed[0] == u16::from(b'+')
 }
 
 fn set_muted(page: &OpenPage, muted: bool) -> Result<()> {
@@ -1529,5 +1542,27 @@ fn to_rect(rect: PageRect) -> RECT {
 fn report(what: &str, result: Result<()>) {
     if let Err(error) = result {
         log::error!("could not {what}: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{LoadKeyboardLayoutW, UnloadKeyboardLayout};
+
+    use super::*;
+
+    #[test]
+    fn finds_the_plus_of_each_keyboard() {
+        for (layout, plus, other) in [
+            (w!("0000041f"), '4', '1'), // Turkish Q
+            (w!("00000807"), '1', '4'), // Swiss German
+        ] {
+            unsafe {
+                let layout = LoadKeyboardLayoutW(layout, Default::default()).unwrap();
+                assert!(shift_types_plus(plus as u32, layout));
+                assert!(!shift_types_plus(other as u32, layout));
+                let _ = UnloadKeyboardLayout(layout);
+            }
+        }
     }
 }

@@ -94,8 +94,7 @@ pub fn apply(ctx: &egui::Context, theme: Theme, accent: Accent) {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0_f32, palette.border);
-        // The ticks in checkboxes.
-        state.fg_stroke = Stroke::new(1.8_f32, palette.text);
+        state.fg_stroke = Stroke::new(1.0_f32, palette.text);
         state.corner_radius = CornerRadius::same(6);
         state.expansion = 0.0;
     }

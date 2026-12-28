@@ -125,7 +125,7 @@ try {
     Test-Opening 'A slow plain page' ([Opening]::Serve("<!doctype html><title>Slow</title><p>Text</p>$filler")) $normal $true
     Test-Opening 'A slow dark page' ([Opening]::Serve("<!doctype html><title>Dark</title><style>body { background: #112233 }</style><p>Text</p>$filler")) $normal $false
     # Nothing listens on this port.
-    Test-Opening 'A page that fails' 59999 $normal $false
+    foreach ($try in 1..5) { Test-Opening "A page that fails, try $try" 59999 $normal $false }
 }
 finally {
     Remove-Item $env:RUSTYSEARCH_DATA -Recurse -Force -ErrorAction SilentlyContinue
