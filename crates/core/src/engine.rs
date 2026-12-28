@@ -5,6 +5,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::EventLoopProxy;
 
 use crate::cookies::Cookie;
+use crate::reading::Shown;
 
 pub type TabId = u64;
 
@@ -74,6 +75,9 @@ pub enum Shortcut {
     ZoomIn,
     ZoomOut,
     ResetZoom,
+    ToggleReading,
+    /// Escape, which the page gets as well.
+    CloseReading,
     Settings,
 }
 
@@ -97,6 +101,7 @@ impl Shortcut {
             ("Left", false, false, true) => Self::Back,
             ("Right", false, false, true) => Self::Forward,
             ("F11", false, false, false) => Self::ToggleFullscreen,
+            ("F9", false, false, false) => Self::ToggleReading,
             // On many keyboards, plus shares a key with the equals sign and needs Shift.
             ("+" | "=", true, _, false) => Self::ZoomIn,
             ("-", true, false, false) => Self::ZoomOut,
@@ -131,6 +136,8 @@ pub enum Event {
     Fullscreen(TabId, bool),
     /// The user made the page larger or smaller by a way that belongs to the engine, in percent.
     Zoom(TabId, u16),
+    /// Whether a page is shown as an article. A page that loads always starts as itself.
+    Reading(TabId, Shown),
     /// A page wants a new tab. Answer with [`Engine::open_popup`] and the same token.
     Popup {
         token: u64,
@@ -166,6 +173,8 @@ pub trait Engine {
     fn set_muted(&mut self, _tab: TabId, _muted: bool) {}
     /// Shows a page larger or smaller, in percent. Holds until the next call, on other sites too.
     fn set_zoom(&mut self, tab: TabId, percent: u16);
+    /// Runs a script for reading mode, and reports its answer as [`Event::Reading`].
+    fn run_reading(&mut self, tab: TabId, script: &str);
     /// Opens the engine's own bar for finding text in the shown page.
     fn find(&mut self) {}
     /// Opens the engine's own list of downloads over the shown page.

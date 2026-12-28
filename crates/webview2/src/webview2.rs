@@ -12,19 +12,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustysearch_core::{
-    Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, TabId, Waker,
+    Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, Shown, TabId,
+    Waker,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionEnableCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
-    DocumentTitleChangedEventHandler, FaviconChangedEventHandler, FindStartCompletedHandler,
-    FocusChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
+    FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
+    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
@@ -37,8 +38,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F5, VK_F11, VK_LEFT, VK_MENU, VK_NUMPAD0,
-    VK_OEM_COMMA, VK_RIGHT, VK_SHIFT, VK_TAB,
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F5, VK_F9, VK_F11, VK_LEFT,
+    VK_MENU, VK_NUMPAD0, VK_OEM_COMMA, VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -286,6 +287,22 @@ impl Engine for WebView2 {
     fn set_zoom(&mut self, tab: TabId, percent: u16) {
         self.0.zoom.borrow_mut().insert(tab, percent);
         self.with_page(tab, "zoom the page", |page| set_zoom(page, percent));
+    }
+
+    fn run_reading(&mut self, tab: TabId, script: &str) {
+        let inner = self.0.clone();
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, answer| {
+            report("run reading mode", result);
+            // The answer is JSON, so the text in it has quotes.
+            match Shown::from_answer(answer.trim_matches('"')) {
+                Some(shown) => inner.send(Event::Reading(tab, shown)),
+                None => log::error!("reading mode answered {answer}"),
+            }
+            Ok(())
+        }));
+        self.with_page(tab, "run reading mode", |page| unsafe {
+            page.webview.ExecuteScript(&HSTRING::from(script), &handler)
+        });
     }
 
     fn find(&mut self) {
@@ -1007,6 +1024,14 @@ impl Inner {
                 })),
                 &mut token,
             )?;
+            let inner = self.clone();
+            webview.add_ContentLoading(
+                &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                    inner.send(Event::Reading(tab, Shown::Page));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
             // Pages without a background of their own expect white, or their text is hard to read.
             let controller = page.controller.clone();
             webview.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
@@ -1131,8 +1156,14 @@ impl Inner {
             let inner = self.clone();
             page.controller.add_AcceleratorKeyPressed(
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
-                    if let Some(args) = args
-                        && let Some(shortcut) = shortcut(&args)?
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let shortcut = shortcut(&args)?;
+                    // Pages use Escape too, so they get it as well.
+                    if shortcut == Some(Shortcut::CloseReading) {
+                        inner.send(Event::Shortcut(Shortcut::CloseReading));
+                    } else if let Some(shortcut) = shortcut
                         // A page with its own search gets the first go at this one.
                         && shortcut != Shortcut::Find
                     {
@@ -1340,7 +1371,9 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
     let name = match VIRTUAL_KEY(key as u16) {
         VK_TAB => "Tab".to_owned(),
         VK_F5 => "F5".to_owned(),
+        VK_F9 => "F9".to_owned(),
         VK_F11 => "F11".to_owned(),
+        VK_ESCAPE => "Escape".to_owned(),
         VK_LEFT => "Left".to_owned(),
         VK_RIGHT => "Right".to_owned(),
         VK_OEM_COMMA => ",".to_owned(),
@@ -1349,6 +1382,9 @@ fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option
         VIRTUAL_KEY(code @ (0x30..=0x39 | 0x41..=0x5a)) => char::from(code as u8).to_string(),
         _ => return Ok(None),
     };
+    if name == "Escape" {
+        return Ok(Some(Shortcut::CloseReading));
+    }
     let held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
     Ok(Shortcut::from_key(
         &name,
