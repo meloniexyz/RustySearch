@@ -24,3 +24,11 @@ $new = 'expire=(?:[02-9]\\d+|1[1-69]\\d+|17[1-7]\\d+)&'
 $text = [IO.File]::ReadAllText($rules)
 if (-not $text.Contains($old)) { throw 'the rule for the expiry time of YouTube videos has changed' }
 [IO.File]::WriteAllText($rules, $text.Replace($old, $new))
+
+# The ad blocker keeps such rules in its own memory, and only reads them again when its version changes.
+$manifest = "$Output\manifest.json"
+$parts = $version.Split('.')
+$changed = "$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)"
+$text = [IO.File]::ReadAllText($manifest)
+if (-not $text.Contains("`"version`": `"$version`"")) { throw 'manifest.json has another version' }
+[IO.File]::WriteAllText($manifest, $text.Replace("`"version`": `"$version`"", "`"version`": `"$changed`""))
