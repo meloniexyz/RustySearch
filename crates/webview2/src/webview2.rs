@@ -1306,13 +1306,10 @@ impl Inner {
                             inner.background_click.set(Some(Instant::now()));
                         }
                         Some(Ok(message)) if message == STARTED => tells_when_drawn.set(true),
-                        Some(Ok(message)) if message == DRAWN => {
-                            opening::note("drew the page");
-                            report(
-                                "lighten the page",
-                                set_background(&controller, 255, 255, 255),
-                            );
-                        }
+                        Some(Ok(message)) if message == DRAWN => report(
+                            "lighten the page",
+                            set_background(&controller, 255, 255, 255),
+                        ),
                         _ => {}
                     }
                     Ok(())

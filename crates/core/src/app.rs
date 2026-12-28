@@ -1960,12 +1960,12 @@ fn create_window(
     if let Some(place) = place {
         platform::place_window(&window, place);
     }
+    // Before anything is made that draws in it, or a maximised window would be white at first.
+    platform::cover_window(&window, place);
     if let Some(with_window) = with_window {
         with_window(&window);
         opening::note("asked for a page");
     }
-    // Before anything is made that draws in it, or a maximised window would be white at first.
-    platform::cover_window(&window, place);
     platform::set_window_icon(&window, settings.app_icon.resource());
     Ok(Rc::new(window))
 }

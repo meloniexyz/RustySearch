@@ -1,0 +1,82 @@
+name: Opening (temporary)
+on:
+  push:
+    branches: [claude/project-thread-rsv4af]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        include:
+          - { name: before, ref: 78da32a }
+          - { name: uncovered, ref: 9f70ad4 }
+          - { name: now, ref: "" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: opening
+      - run: cargo build --locked --release
+      - run: ./scripts/get-ublock.ps1 -Output target/release/ublock
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            target/release/rustysearch.exe
+            target/release/ublock
+  flash:
+    needs: build
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [before, uncovered, now]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: program
+      - shell: pwsh
+        run: |
+          $s = Get-Content scripts/try-opening.ps1 -Raw
+          $s = $s.Replace('Watch(8)', 'Watch(1.5)')
+          $i = $s.IndexOf("    Test-Opening 'The first start'")
+          $j = $s.IndexOf("}`nfinally {`n    `$cover.Close")
+          if ($i -lt 0 -or $j -lt 0) { $j = $s.LastIndexOf('finally {') - 2 }
+          $loop = "    `$bad = 0`n    foreach (`$n in 1..40) { try { Test-Opening `"Maximised `$n`" `$silent `$maximized `$false } catch { `$bad++; `"  `$_`" } }`n    foreach (`$n in 1..15) { try { Test-Opening `"Normal `$n`" `$silent `$normal `$false } catch { `$bad++; `"  `$_`" } }`n    `"FLASHES: `$bad of 55`"`n"
+          Set-Content scripts/loop.ps1 ($s.Substring(0, $i) + $loop + $s.Substring($j))
+          $env:RUST_LOG = 'off'
+          ./scripts/loop.ps1 -Program program/rustysearch.exe -Output try 2>&1 | Where-Object { $_ -match 'Maximised|Normal|FLASHES|flashed|did not' }
+  opening:
+    needs: build
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: program
+      - shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe' -OutFile "$env:RUNNER_TEMP\brave.exe"
+          Start-Process "$env:RUNNER_TEMP\brave.exe" -Wait
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+          Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
+          $brave = "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe" |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          Get-Process brave -ErrorAction SilentlyContinue | Stop-Process -Force
+          $browsers = [ordered]@{
+            Now = 'program/now/rustysearch.exe'
+            Before = 'program/before/rustysearch.exe'
+            Brave = $brave
+          }
+          ./scripts/measure-opening.ps1 -Browsers $browsers -Output try -Openings 20

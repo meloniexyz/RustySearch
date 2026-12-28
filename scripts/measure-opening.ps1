@@ -1,5 +1,5 @@
 # Measures how long browsers take from starting to the first page, and what RustySearch spends that
-# time on. They take turns, so that a machine that gets slower or faster is fair to all of them.
+# time on. Nothing may cover their windows. They take turns, so that a machine that gets slower or faster is fair to all of them.
 #   scripts\measure-opening.ps1 -Output try -Browsers @{ RustySearch = 'rustysearch.exe'; Brave = 'brave.exe' }
 param(
     [Parameter(Mandatory)][Collections.IDictionary]$Browsers,
@@ -40,7 +40,7 @@ function Open-Browser($Browser) {
     $null = $Browser.Process.Handle
     $title = if ($Browser.Own) { 'RustySearch' } else { '' }
     [Shown]::Wait($Browser.Process.Id, $title, $clock, 60000)
-    [Shown]::Wait($Browser.Process.Id, 'Speed start', $clock, 60000)
+    [Shown]::WaitForColor($Browser.Process.Id, 0x40800a, $clock, 60000)
 }
 function Close-Browser($Browser) {
     # A browser that is still busy with its first opening can miss the first time.
@@ -86,10 +86,10 @@ finally {
     Remove-Item Env:RUSTYSEARCH_DATA, Env:RUSTYSEARCH_INSTANCE, Env:RUST_LOG -ErrorAction SilentlyContinue
 }
 
-$lines = @("| Middle of $Openings openings, ms | Window | Page | Pages from fastest to slowest |", '| --- | ---: | ---: | --- |')
+$lines = @("| Middle of $Openings openings, ms | Window | Page on the screen | Average | Pages from fastest to slowest |", '| --- | ---: | ---: | ---: | --- |')
 foreach ($browser in $all) {
     $pages = ($browser.Page | Sort-Object | ForEach-Object { [math]::Round($_) }) -join ' '
-    $lines += "| $($browser.Name) | $(Get-Median $browser.Window) | $(Get-Median $browser.Page) | $pages |"
+    $lines += "| $($browser.Name) | $(Get-Median $browser.Window) | $(Get-Median $browser.Page) | $([math]::Round(($browser.Page | Measure-Object -Average).Average)) | $pages |"
 }
 foreach ($browser in $all | Where-Object { $_.Steps.Count }) {
     $lines += '', "$($browser.Name), counted from the start of its program:", ''
