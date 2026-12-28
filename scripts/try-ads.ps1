@@ -24,6 +24,7 @@ try {
         "Ad blocking $state"
         node "$PSScriptRoot\check-ads.mjs" 9333 "$Output\ads-$state.json"
         $result = $LASTEXITCODE
+        if ($result -ne 0) { Get-Content "$Output\log-$state.txt" }
         $null = $browser.CloseMainWindow()
         if (-not $browser.WaitForExit(10000)) { $browser.Kill() }
         if ($result -ne 0) { exit $result }

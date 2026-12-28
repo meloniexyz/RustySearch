@@ -18,17 +18,19 @@ const AD_HOSTS =
   /(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|adnxs\.com|amazon-adsystem\.com|criteo\.(com|net)|taboola\.com|outbrain\.com|pubmatic\.com|rubiconproject\.com|openx\.net|casalemedia\.com|adform\.net|teads\.tv|smartadserver\.com|3lift\.com)$/;
 
 async function findPage() {
-  for (let attempt = 0; attempt < 120; attempt++) {
+  let last = null;
+  for (let attempt = 0; attempt < 60; attempt++) {
     try {
       const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+      last = pages.map((page) => `${page.type} ${page.url}`);
       const page = pages.find((page) => page.type === "page" && page.url.startsWith("https://example.com"));
       if (page) return page;
-    } catch {
-      // Not listening yet.
+    } catch (error) {
+      last = error.cause ?? error;
     }
     await sleep(500);
   }
-  throw new Error("the page never opened");
+  throw new Error(`the page never opened: ${last}`);
 }
 
 const socket = new WebSocket((await findPage()).webSocketDebuggerUrl);
