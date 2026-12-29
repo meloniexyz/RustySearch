@@ -1,0 +1,128 @@
+# Gives installed copies newer ad filters: gets the newest uBlock Origin Lite, tries it in the newest
+# RustySearch, and puts it in the release named "filters". README.md tells more.
+name: Ad filters
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+  # Tries everything, but publishes nothing.
+  pull_request:
+    paths:
+      - .github/workflows/filters.yml
+      - scripts/get-ublock.ps1
+      - scripts/try-blocker.ps1
+      - scripts/check-blocker.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: filters-${{ github.ref }}
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  look:
+    name: Look for a new version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.look.outputs.version }}
+      digest: ${{ steps.look.outputs.digest }}
+      file: ${{ steps.look.outputs.file }}
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - id: look
+        run: |
+          gh api repos/uBlockOrigin/uBOL-home/releases/latest > latest.json
+          version=$(jq -r .tag_name latest.json)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "odd version $version"; exit 1; }
+          digest=$(jq -r --arg name "uBOLite_$version.chromium.zip" '.assets[] | select(.name == $name) | .digest' latest.json)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "odd digest $digest"; exit 1; }
+          # get-ublock.ps1 raises the last number, because it changes a rule.
+          file="filters-${version%.*}.$((${version##*.} + 1)).zip"
+          # An answer of 404 only means that there is no such release yet.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/filters" > ours.json; then
+            have=$(jq -r '.assets[].name' ours.json)
+          elif [ "$(jq -r .status ours.json)" = 404 ]; then
+            have=
+          else
+            exit 1
+          fi
+          new=true
+          if grep -qxF "$file" <<< "$have"; then new=false; fi
+          echo "Newest: $file. Not published yet: $new"
+          {
+            echo "version=$version"
+            echo "digest=${digest#sha256:}"
+            echo "file=$file"
+            echo "new=$new"
+          } >> "$GITHUB_OUTPUT"
+
+  try:
+    name: Try it on YouTube
+    needs: look
+    if: needs.look.outputs.new == 'true' || github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.look.outputs.version }}
+      DIGEST: ${{ needs.look.outputs.digest }}
+      FILE: ${{ needs.look.outputs.file }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the newest RustySearch
+        shell: pwsh
+        run: |
+          gh release download --pattern RustySearchSetup.exe --dir setup
+          $setup = Start-Process setup/RustySearchSetup.exe -PassThru -Wait -ArgumentList '/VERYSILENT'
+          if ($setup.ExitCode -ne 0) { throw "the installer ended with $($setup.ExitCode)" }
+          Copy-Item "$env:LOCALAPPDATA/Programs/RustySearch/rustysearch.exe" (New-Item -ItemType Directory program)
+      - name: Get the filters
+        shell: pwsh
+        run: ./scripts/get-ublock.ps1 -Output program/ublock -Version $env:VERSION -Digest $env:DIGEST
+      - name: Pack them
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory("$PWD\program\ublock", "$PWD\$env:FILE", 'SmallestSize', $false)
+      - name: Block ads on YouTube
+        shell: pwsh
+        run: ./scripts/try-blocker.ps1 -Program program/rustysearch.exe -Output try
+      - uses: actions/upload-artifact@v4
+        with:
+          name: filters
+          path: ${{ needs.look.outputs.file }}
+
+  publish:
+    name: Publish it
+    needs: [look, try]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.look.outputs.version }}
+      FILE: ${{ needs.look.outputs.file }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: filters
+      # A pre-release is never the newest release, which is where RustySearch looks for itself.
+      - run: |
+          notes="Ad filters for RustySearch, which downloads them by itself. There is nothing to install here.
+
+          This is [uBlock Origin Lite $VERSION](https://github.com/uBlockOrigin/uBOL-home/releases/tag/$VERSION) by Raymond Hill, under the GPLv3, with the change that [get-ublock.ps1](https://github.com/$GH_REPO/blob/main/scripts/get-ublock.ps1) makes to one rule."
+          if gh release view filters > /dev/null; then
+            gh release upload filters "$FILE" --clobber
+            gh release edit filters --notes "$notes" --prerelease
+          else
+            gh release create filters "$FILE" --prerelease --latest=false --target "$GITHUB_SHA" --title 'Ad filters' --notes "$notes"
+          fi
+          # Copies that are downloading an older one right now may need the one before a little longer.
+          gh release view filters --json assets --jq '.assets | sort_by(.createdAt) | .[:-2][].name' |
+            while read -r old; do gh release delete-asset filters "$old" --yes; done
