@@ -127,9 +127,10 @@ it the next time RustySearch is opened. A merge that leaves the version alone pu
 ### Ad filters
 
 They have versions of their own, and reach installed copies without a new RustySearch. Every six hours, the
-[Ad filters workflow](.github/workflows/filters.yml) looks for a new uBlock Origin Lite. It tries it on
-YouTube in the newest RustySearch, and puts it in the release named `filters` only if ads are blocked and
-videos get through. RustySearch looks there half a minute after it is opened and every six hours after that,
+[Ad filters workflow](.github/workflows/filters.yml) looks for a new uBlock Origin Lite. It tries it in
+the newest RustySearch, and puts it in the release named `filters` only if ads are blocked on YouTube and
+the addresses of real videos are not. It cannot play a video, because YouTube asks GitHub's machines to sign
+in. For filters that break something anyway, Settings has a button to go back to the ones before. RustySearch looks there half a minute after it is opened and every six hours after that,
 checks the SHA-256, and runs the new copy next to the old one for a minute before the old one goes.
 
 GitHub turns such timed workflows off when nothing has happened in a repository for 60 days. A button on

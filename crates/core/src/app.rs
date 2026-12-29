@@ -276,6 +276,8 @@ struct Shared {
     filter_updater: Option<FilterUpdater>,
     /// The version of the ad filters, once the engine has told it.
     filters: Option<Version>,
+    /// Whether the engine is moving back to older ones.
+    filters_go_back: bool,
     /// The update to install once this is closed, which takes a click on its button.
     install: Option<Installer>,
     update_check_at: Option<Instant>,
@@ -408,6 +410,7 @@ impl Browser {
             update: None,
             filter_updater,
             filters: None,
+            filters_go_back: false,
             install: None,
             update_check_at,
             memory_check_at: Instant::now(),
@@ -510,6 +513,7 @@ impl Browser {
                 Event::CookiesExported(cookies) => self.shared.finish_leaving(cookies),
                 Event::Filters(version) => {
                     self.shared.filters = Some(version);
+                    self.shared.filters_go_back = false;
                     self.redraw();
                 }
                 Event::Icon { url, png } => {
@@ -886,6 +890,17 @@ impl Shared {
         self.asks.push(Ask::Restyle(Box::new(before)));
     }
 
+    /// For Settings. `None` while the ad filters are not in use.
+    fn filters_shown(&self) -> Option<ui::Filters> {
+        let version = self.filters.filter(|_| self.settings.block_ads)?;
+        let updater = self.filter_updater.as_ref();
+        Some(ui::Filters {
+            version,
+            can_go_back: updater.is_some_and(|updater| updater.can_go_back(version)),
+            going_back: self.filters_go_back,
+        })
+    }
+
     fn can_update(&self) -> bool {
         self.updater.is_some() || self.filter_updater.is_some()
     }
@@ -1244,7 +1259,7 @@ impl BrowserWindow {
             notice: self.notice.as_deref(),
             default_warning: shared.warns_about_default(),
             update: shared.update.as_ref(),
-            filters: shared.filters.filter(|_| shared.settings.block_ads),
+            filters: shared.filters_shown(),
             memory: self.memory,
         };
         let shows_page = view.shows_page() && self.editing.welcome.is_none();
@@ -1460,6 +1475,14 @@ impl BrowserWindow {
             Action::ToggleMaximize => self.window.set_maximized(!self.window.is_maximized()),
             Action::CloseWindow => shared.asks.push(Ask::Close(self.id())),
             Action::CheckForUpdates => shared.check_for_updates(),
+            Action::GoBackFilters => {
+                if let (Some(updater), Some(version)) = (&shared.filter_updater, shared.filters)
+                    && updater.go_back(version)
+                {
+                    shared.filters_go_back = true;
+                    shared.engine.update_filters();
+                }
+            }
             Action::ClearHistory => {
                 shared.history = History::default();
                 shared.store.save_history(&shared.history);

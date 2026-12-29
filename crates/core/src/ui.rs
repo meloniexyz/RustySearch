@@ -96,6 +96,7 @@ pub enum Action {
     ToggleMaximize,
     CloseWindow,
     CheckForUpdates,
+    GoBackFilters,
     InstallUpdate,
     ClearHistory,
     ChooseDefaultBrowser,
@@ -123,9 +124,17 @@ pub struct View<'a> {
     pub default_warning: bool,
     /// Not set in a copy that cannot update itself.
     pub update: Option<&'a Status>,
-    /// The version of the ad filters. Not set while they are not in use.
-    pub filters: Option<Version>,
+    /// Not set while they are not in use.
+    pub filters: Option<Filters>,
     pub memory: Option<u64>,
+}
+
+/// The ad filters in use.
+#[derive(Clone, Copy)]
+pub struct Filters {
+    pub version: Version,
+    pub can_go_back: bool,
+    pub going_back: bool,
 }
 
 impl View<'_> {
@@ -1765,9 +1774,22 @@ fn updates(
             }
         }
     });
-    if let Some(date) = view.filters.and_then(filters::date) {
-        let note = format!("From {date}. New ones are used as soon as they are here.");
-        setting(ui, palette, "Ad filters", &note, |_| {});
+    if let Some(shown) = view.filters
+        && let Some(date) = filters::date(shown.version)
+    {
+        let note = if shown.going_back {
+            "Going back takes a minute. Reload pages after that.".into()
+        } else if shown.can_go_back {
+            format!("From {date}. If they break videos or sites, go back to the ones before.")
+        } else {
+            format!("From {date}.")
+        };
+        setting(ui, palette, "Ad filters", &note, |ui| {
+            let button = egui::Button::new("Go back");
+            if shown.can_go_back && ui.add_enabled(!shown.going_back, button).clicked() {
+                actions.push(Action::GoBackFilters);
+            }
+        });
     }
     let note = "Downloads new versions and ad filters while RustySearch is open. A new version is installed the next time you open it.";
     setting(ui, palette, "Update automatically", note, |ui| {

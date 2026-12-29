@@ -69,12 +69,15 @@ impl FilterStore {
             version,
             folder: self.bundled.clone(),
         });
+        let refused = self.refused();
         let downloaded = self.downloaded().into_iter();
-        let usable = downloaded.filter(|copy| version_in(&copy.folder) == Some(copy.version));
+        let usable = downloaded.filter(|copy| {
+            !refused.contains(&copy.version) && version_in(&copy.folder) == Some(copy.version)
+        });
         usable.chain(bundled).max_by_key(|copy| copy.version)
     }
 
-    /// Every version that was downloaded, also those that turned out not to work.
+    /// Every version that was downloaded, also those that do not work.
     fn downloaded(&self) -> Vec<Filters> {
         let entries = fs::read_dir(&self.downloads).into_iter().flatten();
         let entries = entries.flatten().filter_map(|entry| {
@@ -111,25 +114,57 @@ impl FilterStore {
         }
     }
 
-    /// Deletes the downloads before the version in use.
+    /// Deletes old downloads, except the newest one before the version in use, to go back to.
     pub fn tidy(&self) {
         let Some((_, used)) = self.used() else {
             return;
         };
-        for old in self.downloaded() {
-            if old.version < used
-                && let Err(error) = fs::remove_dir_all(&old.folder)
-            {
+        let refused = self.refused();
+        let mut old = self.downloaded();
+        old.retain(|copy| copy.version < used);
+        old.sort_by_key(|copy| (!refused.contains(&copy.version), copy.version));
+        old.pop();
+        for old in old {
+            if let Err(error) = fs::remove_dir_all(&old.folder) {
                 log::warn!("could not delete old ad filters: {error}");
             }
         }
     }
 
-    /// Gives up on a download that the web engine refused. Its folder stays, so that it is not
-    /// downloaded again. Returns false for the copy that came with the program.
-    pub fn give_up(&self, filters: &Filters) -> bool {
-        filters.folder != self.bundled
-            && fs::remove_file(filters.folder.join("manifest.json")).is_ok()
+    fn refusals(&self) -> PathBuf {
+        self.downloads.join("refused.json")
+    }
+
+    /// Versions that are not to be used, because they do not work.
+    fn refused(&self) -> Vec<Version> {
+        let list = fs::read(self.refusals()).ok();
+        let list = list.and_then(|list| serde_json::from_slice::<Vec<String>>(&list).ok());
+        let list = list.unwrap_or_default();
+        list.iter()
+            .filter_map(|text| Version::parse(text))
+            .collect()
+    }
+
+    /// Never uses this version again, so that the one before it is the newest. Returns false for the
+    /// copy that came with the program, which always stays.
+    pub fn refuse(&self, version: Version) -> bool {
+        if !self.can_refuse(version) {
+            return false;
+        }
+        let mut refused = self.refused();
+        refused.push(version);
+        let refused: Vec<_> = refused.iter().map(Version::to_string).collect();
+        let result = serde_json::to_vec(&refused)
+            .map_err(io::Error::from)
+            .and_then(|list| write_atomic(&self.refusals(), &list));
+        if let Err(error) = &result {
+            log::error!("could not give up on ad filters {version}: {error}");
+        }
+        result.is_ok()
+    }
+
+    fn can_refuse(&self, version: Version) -> bool {
+        version_in(&self.bundled).is_some_and(|bundled| bundled != version)
     }
 
     /// Downloads newer filters if there are any.
@@ -139,7 +174,7 @@ impl FilterStore {
             return Ok(None);
         };
         let have = self.downloaded().into_iter().map(|copy| copy.version);
-        let newest = have.max().map_or(bundled, |have| have.max(bundled));
+        let newest = have.chain(self.refused()).fold(bundled, Version::max);
 
         let latest = std::env::var(LATEST_FOR_TESTS).unwrap_or_else(|_| LATEST.into());
         let mut answer = Vec::new();
@@ -253,6 +288,16 @@ impl FilterUpdater {
         });
     }
 
+    /// Whether there is an older version to go back to.
+    pub fn can_go_back(&self, from: Version) -> bool {
+        self.store.can_refuse(from)
+    }
+
+    /// Makes the version before this one the newest. The engine still has to move to it.
+    pub fn go_back(&self, from: Version) -> bool {
+        self.store.refuse(from)
+    }
+
     /// Whether new filters came in since the last call.
     pub fn take_done(&self) -> bool {
         self.done.swap(false, Ordering::AcqRel)
@@ -298,11 +343,11 @@ mod tests {
         put(&store.downloads.join("2027.104.9"), "2027.104.9");
         let newest = store.newest().unwrap();
         assert_eq!(newest.version, version("2027.104.9"));
-        assert!(store.give_up(&newest));
+        assert!(store.refuse(newest.version));
         let bundled = store.newest().unwrap();
         assert_eq!(bundled.folder, store.bundled);
-        assert!(!store.give_up(&bundled));
-        assert!(store.newest().is_some());
+        assert!(!store.refuse(bundled.version));
+        assert_eq!(store.newest(), Some(bundled));
     }
 
     #[test]
@@ -310,20 +355,32 @@ mod tests {
         let store = filters("used-filters");
         put(&store.bundled, "2026.1223.55");
         assert_eq!(store.used(), None);
-        for old in ["2026.1228.1534", "2027.104.9", "2027.110.1"] {
+        for old in [
+            "2026.1224.1",
+            "2026.1228.1",
+            "2027.102.1",
+            "2027.104.9",
+            "2027.110.1",
+        ] {
             put(&store.downloads.join(old), old);
         }
         let copy = Filters {
             version: version("2027.104.9"),
             folder: store.downloads.join("2027.104.9"),
         };
+        assert!(store.refuse(version("2027.102.1")));
         store.set_used("abc".into(), &copy);
         store.tidy();
         let (used, in_use) = store.used().unwrap();
         assert_eq!((used.id.as_str(), in_use), ("abc", copy.version));
         let mut left: Vec<_> = store.downloaded().into_iter().map(|c| c.version).collect();
         left.sort();
-        assert_eq!(left, [version("2027.104.9"), version("2027.110.1")]);
+        // The one before that works stays, to go back to.
+        let wanted = ["2026.1228.1", "2027.104.9", "2027.110.1"].map(version);
+        assert_eq!(left, wanted);
+        store.refuse(version("2027.110.1"));
+        store.refuse(copy.version);
+        assert_eq!(store.newest().unwrap().version, wanted[0]);
 
         put(&copy.folder, "2027.105.1");
         assert_eq!(store.used(), None);

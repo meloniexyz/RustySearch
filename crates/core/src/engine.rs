@@ -244,7 +244,7 @@ pub trait Engine {
     /// Asks pages to leave out their animations.
     fn set_reduce_motion(&mut self, _reduce: bool) {}
     fn set_block_ads(&mut self, block: bool);
-    /// Newer ad filters are there. The engine moves to them when it can.
+    /// Other ad filters are to be used, newer ones as a rule. The engine moves to them when it can.
     fn update_filters(&mut self) {}
 
     /// Called on every wake-up. Returns what happened since the last call.

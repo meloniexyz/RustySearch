@@ -122,9 +122,19 @@ try {
     if (Test-Log 'the ad blocker was ready') { throw 'the pages had to wait for the ad blocker again' }
     Close-Browser $browser
 
-    # Without the files in use, it falls back to the ones that came with the program.
-    Remove-Item "$downloads\2099.101.1" -Recurse
-    $browser = Start-Browser '4-fallback'
+    # The button in Settings refuses the version in use. The page goes back to the one before, here the first.
+    [IO.File]::WriteAllText("$downloads\refused.json", '["2099.102.1","2099.101.1"]')
+    $browser = Start-Browser '4-back'
+    Wait-Until 'The filters before take over' 120 { Test-Log 'the ad filters are now version 2026.1.1' }
+    if (Test-Log 'the ad blocker was ready') { throw 'the pages had to wait to go back' }
+    Start-Sleep 1
+    Assert-Blocked 'old-mark' 'new-mark'
+    Close-Browser $browser
+
+    # Older versions of RustySearch did not write down what is in use. Then it sets up the ones that came
+    # with the program again.
+    Remove-Item $downloads -Recurse
+    $browser = Start-Browser '5-unknown'
     Wait-Until 'The filters that came with the program are back' 60 { Test-Log 'the ad filters are now version 2026.1.1' }
     Start-Sleep 2
     Assert-Blocked 'old-mark' 'new-mark'

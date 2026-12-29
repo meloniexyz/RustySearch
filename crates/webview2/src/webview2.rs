@@ -128,7 +128,7 @@ struct NewBlocker {
     test: Option<ICoreWebView2Controller>,
 }
 
-/// A copy of the ad blocker with newer filters. It replaces the one in use after [`BLOCKER_OVERLAP`], so
+/// A copy of the ad blocker with other filters, newer ones as a rule. It replaces the one in use after [`BLOCKER_OVERLAP`], so
 /// that pages are never without one.
 struct Successor {
     extension: ICoreWebView2BrowserExtension,
@@ -188,7 +188,7 @@ struct Inner {
     new_blocker: RefCell<Option<NewBlocker>>,
     successor: RefCell<Option<Successor>>,
     filters: FilterStore,
-    /// Whether to look for a newer copy of the ad blocker than the one in use.
+    /// Whether to look for a copy of the ad blocker that is to replace the one in use.
     filters_due: Cell<bool>,
     exporting: Cell<bool>,
     /// When a link was last clicked in the way that opens it in the background.
@@ -541,6 +541,7 @@ impl Engine for WebView2 {
 
     fn update_filters(&mut self) {
         self.0.filters_due.set(true);
+        self.0.waker.wake();
     }
 
     fn poll(&mut self) -> Vec<Event> {
@@ -901,8 +902,8 @@ impl Inner {
                     match (found, used) {
                         (Ok((Some(blocker), others)), Some((_, version))) => {
                             log::info!("the ad filters are version {version}");
-                            // The ones that came with an update of RustySearch can be newer.
-                            inner.filters_due.set(newest.version > version);
+                            // An update of RustySearch can bring newer ones, and the user can refuse these.
+                            inner.filters_due.set(newest.version != version);
                             inner.send(Event::Filters(version));
                             inner.blocker_loaded(Some(blocker));
                             let inner = inner.clone();
@@ -927,7 +928,7 @@ impl Inner {
         let owner = profile.clone();
         add_blocker(&profile, filters, move |filters, result| match result {
             Ok(blocker) => inner.set_up_blocker(blocker, filters),
-            Err(error) if inner.filters.give_up(&filters) => {
+            Err(error) if inner.filters.refuse(filters.version) => {
                 log::error!("could not load ad filters {}: {error}", filters.version);
                 match inner.filters.newest() {
                     Some(filters) => inner.add_first_blocker(owner, filters),
@@ -938,7 +939,7 @@ impl Inner {
         });
     }
 
-    /// Adds a newer copy of the ad blocker next to the one in use, if there is one.
+    /// Adds the copy of the ad blocker that is to replace the one in use, if there is one.
     fn add_successor(self: &Rc<Self>) {
         let ready = self.filters_due.get()
             && self.block_ads.get()
@@ -953,7 +954,7 @@ impl Inner {
         self.filters_due.set(false);
         let used = self.filters.used().map(|(_, version)| version);
         let newest = self.filters.newest();
-        let Some(newest) = newest.filter(|newest| Some(newest.version) > used) else {
+        let Some(newest) = newest.filter(|newest| Some(newest.version) != used) else {
             return;
         };
         let profile = match profile(&page) {
@@ -972,7 +973,7 @@ impl Inner {
             }
             Err(error) => {
                 log::error!("could not load ad filters {}: {error}", filters.version);
-                inner.filters.give_up(&filters);
+                inner.filters.refuse(filters.version);
             }
         });
     }
