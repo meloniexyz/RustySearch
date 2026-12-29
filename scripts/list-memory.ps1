@@ -1,4 +1,4 @@
-# Prints the memory of every process of one RustySearch, as JSON. In MB, as Task Manager shows it.
+# Prints what every process of one RustySearch uses, as JSON. In MB, as Task Manager shows it.
 param([Parameter(Mandatory)][uint32]$Id)
 $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CommandLine
 $family = @{ $Id = 'itself' }

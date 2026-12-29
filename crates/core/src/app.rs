@@ -45,6 +45,8 @@ const MEMORY_CHECK: Duration = Duration::from_secs(30);
 const MEMORY_FREED: Duration = Duration::from_secs(2);
 /// A page gives memory back once its window was not used for this long.
 const REST: Duration = Duration::from_secs(3 * 60);
+/// The same while another program is in front.
+const REST_BEHIND: Duration = Duration::from_secs(60);
 /// How often to look whether a window is still in use.
 const USE_CHECK: Duration = Duration::from_secs(30);
 /// The same for a window in front whose page rests, as nothing else tells when it is used again.
@@ -1814,6 +1816,7 @@ impl BrowserWindow {
             Event::Audio(id, audio) => {
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.audio = audio;
+                    tab.sounded |= audio;
                 }
                 self.tabs.touch(id);
             }
@@ -1944,14 +1947,12 @@ impl BrowserWindow {
             self.used(shared, used);
         }
         // Someone may watch or listen without touching anything.
-        let busy = self.page_fullscreen
-            || self.tabs.iter().any(|tab| {
-                tab.audio || tab.downloading || Some(tab.id) == self.shown && tab.loading
-            });
+        let active = self.tabs.active();
+        let busy = self.page_fullscreen || active.audio || active.downloading || active.loading;
         if let Some(tab) = self.shown
             && !self.resting
             && !busy
-            && now.duration_since(self.used_at) >= REST
+            && now.duration_since(self.used_at) >= if front { REST } else { REST_BEHIND }
         {
             self.resting = true;
             shared.engine.set_resting(tab, true);
@@ -2076,6 +2077,7 @@ fn put_down(tabs: &mut Tabs, id: TabId) {
         tab.downloading = false;
         tab.loading = false;
         tab.audio = false;
+        tab.sounded = false;
         tab.reading = false;
         tab.back = false;
         tab.forward = false;

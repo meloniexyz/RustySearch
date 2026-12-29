@@ -71,8 +71,13 @@ const BLOCKER_TEST_PAGE: &str = include_str!("blocker-test.html");
 /// Pages open after this long even if the ad blocker does not get ready.
 const BLOCKER_LIMIT: Duration = Duration::from_secs(20);
 
-/// Lets the graphics card decode YouTube's videos, and tells how links are clicked.
-const SCRIPTS: &str = concat!(include_str!("youtube.js"), include_str!("links.js"));
+/// Lets the graphics card decode YouTube's videos, keeps hidden ones small, and tells how links are
+/// clicked.
+const SCRIPTS: &str = concat!(
+    include_str!("youtube.js"),
+    include_str!("hidden-video.js"),
+    include_str!("links.js")
+);
 
 /// What `links.js` sends, and for how long that holds for the next new tab.
 const BACKGROUND_CLICK: &str = "rustysearch:background";
