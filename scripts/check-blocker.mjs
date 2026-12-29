@@ -35,7 +35,7 @@ function evaluate(expression) {
 }
 
 // One rule of the ad blocker blocks made-up video addresses by their expiry time. It has to let the times of
-// real ones through, also those of the coming year, as the filters only change with a new RustySearch.
+// real ones through, also those of the coming year, as nobody may look at that rule again before then.
 const expiries = [0, 30, 90, 365].map((days) => Math.floor(Date.now() / 1000) + days * 86400);
 
 // The ad list may only be put there once the page has loaded. Before that, the ad blocker's script

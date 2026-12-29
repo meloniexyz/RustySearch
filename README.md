@@ -51,7 +51,8 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
   leave out animations
 - Blocks ads and trackers with uBlock Origin Lite, on YouTube too. Servo uses a short built-in list
 - On YouTube, lets the graphics card decode the video where it can, instead of the processor
-- Updates itself from this repository's releases when you open it. Settings can turn that off
+- Gets newer ad filters while it is open, and uses them right away
+- Updates itself from this repository's releases when you open it. Settings can turn both off
 - Settings for the default engine, search engine, theme, sleep time and reopening tabs
 
 ## Known limits
@@ -65,8 +66,7 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - A sleeping tab loses its back and forward history.
 - A page that stands still gets no new messages until you open it. Set sleeping to Never to let
   background tabs run.
-- The ad blocker's filters are updated with RustySearch. YouTube changes often, so an ad
-  can get through until then.
+- New ad filters come out every few days. YouTube changes often, so an ad can get through until then.
 
 ## Keys
 
@@ -128,6 +128,18 @@ get through. Run it on a normal PC, because YouTube asks GitHub's machines to si
 Raise `version` in [`Cargo.toml`](Cargo.toml) and merge to `main`. The build then publishes the installer
 as a release, and installed copies download it within six hours of use. They check its SHA-256 and install
 it the next time RustySearch is opened. A merge that leaves the version alone publishes nothing.
+
+### Ad filters
+
+They have versions of their own, and reach installed copies without a new RustySearch. Every six hours, the
+[Ad filters workflow](.github/workflows/filters.yml) looks for a new uBlock Origin Lite. It tries it in
+the newest RustySearch, and puts it in the release named `filters` only if ads are blocked on YouTube and
+the addresses of real videos are not. It cannot play a video, because YouTube asks GitHub's machines to sign
+in. For filters that break something anyway, Settings has a button to go back to the ones before. RustySearch looks there half a minute after it is opened and every six hours after that,
+checks the SHA-256, and runs the new copy next to the old one for a minute before the old one goes.
+
+GitHub turns such timed workflows off when nothing has happened in a repository for 60 days. A button on
+the workflow's page turns it on again.
 
 ## How it fits together
 

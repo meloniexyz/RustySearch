@@ -8,6 +8,7 @@ use winit::window::{Window, WindowId};
 
 use crate::cookies::Cookie;
 use crate::reading::Shown;
+use crate::update::Version;
 
 pub type TabId = u64;
 
@@ -162,6 +163,8 @@ pub enum Event {
     PageFocused(Option<TabId>),
     /// The answer to [`Engine::export_cookies`].
     CookiesExported(Vec<Cookie>),
+    /// The version of the ad filters that are in use now.
+    Filters(Version),
     /// The engine cannot run at all.
     Failed(String),
     Repaint,
@@ -185,7 +188,11 @@ impl Event {
             Self::Popup { opener: tab, .. }
             | Self::Shortcut { tab, .. }
             | Self::PageFocused(tab) => *tab,
-            Self::Icon { .. } | Self::CookiesExported(_) | Self::Failed(_) | Self::Repaint => None,
+            Self::Icon { .. }
+            | Self::CookiesExported(_)
+            | Self::Filters(_)
+            | Self::Failed(_)
+            | Self::Repaint => None,
         }
     }
 }
@@ -237,6 +244,8 @@ pub trait Engine {
     /// Asks pages to leave out their animations.
     fn set_reduce_motion(&mut self, _reduce: bool) {}
     fn set_block_ads(&mut self, block: bool);
+    /// Other ad filters are to be used, newer ones as a rule. The engine moves to them when it can.
+    fn update_filters(&mut self) {}
 
     /// Called on every wake-up. Returns what happened since the last call.
     fn poll(&mut self) -> Vec<Event>;

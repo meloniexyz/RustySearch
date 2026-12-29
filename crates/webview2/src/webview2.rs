@@ -6,25 +6,25 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rustysearch_core::{
-    Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, PageRect, SameSite, Shortcut, Shown, TabId,
-    Waker,
+    Cookie, DARK_BACKGROUND, Engine, EngineKind, Event, FilterStore, Filters, PageRect, SameSite,
+    Shortcut, Shown, TabId, Waker,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    BrowserExtensionEnableCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
-    FindStartCompletedHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-    GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    FaviconChangedEventHandler, FindStartCompletedHandler, FocusChangedEventHandler,
+    GetCookiesCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
@@ -55,8 +55,7 @@ use winit::window::{Window, WindowId};
 /// Not a real tab. Used when cookies are needed but no page is open.
 const COOKIE_PAGE: TabId = 0;
 
-/// uBlock Origin Lite, unpacked next to the program by the installer.
-const BLOCKER_FOLDER: &str = "ublock";
+/// uBlock Origin Lite, unpacked by the installer or downloaded since. See [`FilterStore`].
 const BLOCKER_NAME: &str = "uBlock Origin Lite";
 
 /// A newly added ad blocker can stop requests right away, but it needs a while to set up the scripts
@@ -70,6 +69,10 @@ const BLOCKER_TEST_PAGE: &str = include_str!("blocker-test.html");
 
 /// Pages open after this long even if the ad blocker does not get ready.
 const BLOCKER_LIMIT: Duration = Duration::from_secs(20);
+
+/// How long a newer copy of the ad blocker works next to the old one, before that one goes. The test
+/// above cannot tell the two apart, and setting up takes seconds.
+const BLOCKER_OVERLAP: Duration = Duration::from_secs(60);
 
 /// Lets the graphics card decode YouTube's videos, keeps hidden ones small, and tells how links are
 /// clicked.
@@ -123,10 +126,19 @@ enum Blocker {
 /// An ad blocker that was just added, and is still setting itself up.
 struct NewBlocker {
     extension: ICoreWebView2BrowserExtension,
+    filters: Filters,
     added: Instant,
     ready: bool,
     /// Shows [`BLOCKER_TEST_PAGE`].
     test: Option<ICoreWebView2Controller>,
+}
+
+/// A copy of the ad blocker with other filters, newer ones as a rule. It replaces the one in use after [`BLOCKER_OVERLAP`], so
+/// that pages are never without one.
+struct Successor {
+    extension: ICoreWebView2BrowserExtension,
+    filters: Filters,
+    added: Instant,
 }
 
 /// Calls [`window_hidden`] whenever WebView2 hides one of its windows.
@@ -179,6 +191,10 @@ struct Inner {
     block_ads: Cell<bool>,
     blocker: RefCell<Blocker>,
     new_blocker: RefCell<Option<NewBlocker>>,
+    successor: RefCell<Option<Successor>>,
+    filters: FilterStore,
+    /// Whether to look for a copy of the ad blocker that is to replace the one in use.
+    filters_due: Cell<bool>,
     exporting: Cell<bool>,
     /// When a link was last clicked in the way that opens it in the background.
     background_click: Cell<Option<Instant>>,
@@ -188,7 +204,12 @@ struct Inner {
 pub struct WebView2(Rc<Inner>);
 
 impl WebView2 {
-    pub fn new(window: &Window, waker: Waker, data: PathBuf) -> std::result::Result<Self, String> {
+    pub fn new(
+        window: &Window,
+        waker: Waker,
+        data: PathBuf,
+        filters: FilterStore,
+    ) -> std::result::Result<Self, String> {
         let pane = Pane::new(window)?;
         let inner = Rc::new(Inner {
             panes: RefCell::new(HashMap::from([(window.id(), pane)])),
@@ -209,6 +230,9 @@ impl WebView2 {
             block_ads: Cell::new(true),
             blocker: RefCell::new(Blocker::NotLoaded),
             new_blocker: RefCell::default(),
+            successor: RefCell::default(),
+            filters,
+            filters_due: Cell::new(false),
             exporting: Cell::new(false),
             background_click: Cell::new(None),
             hide_watch: RefCell::default(),
@@ -516,10 +540,19 @@ impl Engine for WebView2 {
     fn set_block_ads(&mut self, block: bool) {
         self.0.block_ads.set(block);
         self.0.apply_blocker(None);
+        // The setting is for one ad blocker.
+        self.0.finish_successor(Duration::ZERO);
+    }
+
+    fn update_filters(&mut self) {
+        self.0.filters_due.set(true);
+        self.0.waker.wake();
     }
 
     fn poll(&mut self) -> Vec<Event> {
         self.0.check_new_blocker();
+        self.0.finish_successor(BLOCKER_OVERLAP);
+        self.0.add_successor();
         self.0.events.take()
     }
 
@@ -856,30 +889,35 @@ impl Inner {
     /// Finds the ad blocker in the profile, or adds it. WebView2 remembers it, and forgets it again
     /// when an update of RustySearch changes its files.
     fn load_blocker(self: &Rc<Self>, page: &OpenPage) {
-        let folder = std::env::current_exe()
-            .ok()
-            .and_then(|program| Some(program.parent()?.join(BLOCKER_FOLDER)))
-            .filter(|folder| folder.join("manifest.json").is_file());
-        let Some(folder) = folder else {
+        let Some(newest) = self.filters.newest() else {
             log::warn!("this copy of RustySearch has no ad blocker");
             return self.blocker_loaded(None);
         };
+        let used = self.filters.used();
         let result = (|| unsafe {
-            let profile = page
-                .webview
-                .cast::<ICoreWebView2_13>()?
-                .Profile()?
-                .cast::<ICoreWebView2Profile7>()?;
+            let profile = profile(page)?;
             let inner = self.clone();
             let owner = profile.clone();
             profile.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(
                 Box::new(move |result, list| {
-                    let known =
-                        result.and_then(|()| list.map_or(Ok(None), |list| find_blocker(&list)));
-                    match known {
-                        Ok(Some(blocker)) => inner.blocker_loaded(Some(blocker)),
-                        Ok(None) => inner.add_blocker(&owner, &folder),
-                        Err(error) => inner.blocker_failed(&error),
+                    let found = result.and_then(|()| {
+                        let id = used.as_ref().map(|(used, _)| used.id.as_str());
+                        list.map_or(Ok((None, Vec::new())), |list| find_blockers(&list, id))
+                    });
+                    match (found, used) {
+                        (Ok((Some(blocker), others)), Some((_, version))) => {
+                            log::info!("the ad filters are version {version}");
+                            // An update of RustySearch can bring newer ones, and the user can refuse these.
+                            inner.filters_due.set(newest.version != version);
+                            inner.send(Event::Filters(version));
+                            inner.blocker_loaded(Some(blocker));
+                            let inner = inner.clone();
+                            remove_blockers(others, move || inner.filters.tidy());
+                        }
+                        (Ok((_, others)), _) => remove_blockers(others, move || {
+                            inner.add_first_blocker(owner, newest);
+                        }),
+                        (Err(error), _) => inner.blocker_failed(&error),
                     }
                     Ok(())
                 }),
@@ -890,36 +928,110 @@ impl Inner {
         }
     }
 
-    fn add_blocker(self: &Rc<Self>, profile: &ICoreWebView2Profile7, folder: &Path) {
+    fn add_first_blocker(self: &Rc<Self>, profile: ICoreWebView2Profile7, filters: Filters) {
         let inner = self.clone();
-        let handler =
-            ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, blocker| {
-                match (result, blocker) {
-                    (Ok(()), Some(blocker)) => inner.set_up_blocker(blocker),
-                    (Ok(()), None) => inner.blocker_loaded(None),
-                    (Err(error), _) => inner.blocker_failed(&error),
+        let owner = profile.clone();
+        add_blocker(&profile, filters, move |filters, result| match result {
+            Ok(blocker) => inner.set_up_blocker(blocker, filters),
+            Err(error) if inner.filters.refuse(filters.version) => {
+                log::error!("could not load ad filters {}: {error}", filters.version);
+                match inner.filters.newest() {
+                    Some(filters) => inner.add_first_blocker(owner, filters),
+                    None => inner.blocker_loaded(None),
                 }
-                Ok(())
-            }));
-        let result = unsafe { profile.AddBrowserExtension(&HSTRING::from(folder), &handler) };
-        if let Err(error) = result {
-            self.blocker_failed(&error);
+            }
+            Err(error) => inner.blocker_failed(&error),
+        });
+    }
+
+    /// Adds the copy of the ad blocker that is to replace the one in use, if there is one.
+    fn add_successor(self: &Rc<Self>) {
+        let ready = self.filters_due.get()
+            && self.block_ads.get()
+            && self.successor.borrow().is_none()
+            && matches!(&*self.blocker.borrow(), Blocker::Loaded(Some(_)));
+        if !ready {
+            return;
+        }
+        let Some(page) = self.any_page() else {
+            return;
+        };
+        self.filters_due.set(false);
+        let used = self.filters.used().map(|(_, version)| version);
+        let newest = self.filters.newest();
+        let Some(newest) = newest.filter(|newest| Some(newest.version) != used) else {
+            return;
+        };
+        let profile = match profile(&page) {
+            Ok(profile) => profile,
+            Err(error) => return log::error!("could not update the ad filters: {error}"),
+        };
+        let inner = self.clone();
+        add_blocker(&profile, newest, move |filters, result| match result {
+            Ok(extension) => {
+                inner.successor.replace(Some(Successor {
+                    extension,
+                    filters,
+                    added: Instant::now(),
+                }));
+                inner.wake_after(BLOCKER_OVERLAP);
+            }
+            Err(error) => {
+                log::error!("could not load ad filters {}: {error}", filters.version);
+                inner.filters.refuse(filters.version);
+            }
+        });
+    }
+
+    /// Lets the newer copy take over once it had `overlap` to set itself up.
+    fn finish_successor(self: &Rc<Self>, overlap: Duration) {
+        let done = self
+            .successor
+            .borrow_mut()
+            .take_if(|successor| successor.added.elapsed() >= overlap);
+        let Some(Successor {
+            extension, filters, ..
+        }) = done
+        else {
+            return;
+        };
+        self.use_filters(&extension, &filters);
+        let before = self.blocker.replace(Blocker::Loaded(Some(extension)));
+        self.apply_blocker(None);
+        if let Blocker::Loaded(Some(old)) = before {
+            let inner = self.clone();
+            remove_blockers(vec![old], move || inner.filters.tidy());
         }
     }
 
+    /// Remembers which copy of the ad blocker is in use from now on.
+    fn use_filters(&self, extension: &ICoreWebView2BrowserExtension, filters: &Filters) {
+        match text(|value| unsafe { extension.Id(value) }) {
+            Ok(id) => self.filters.set_used(id, filters),
+            Err(error) => log::error!("the ad blocker has no name: {error}"),
+        }
+        log::info!("the ad filters are now version {}", filters.version);
+        self.send(Event::Filters(filters.version));
+    }
+
+    fn wake_after(&self, time: Duration) {
+        let waker = self.waker.clone();
+        thread::spawn(move || {
+            thread::sleep(time);
+            waker.wake();
+        });
+    }
+
     /// Keeps pages waiting until the ad blocker works on them.
-    fn set_up_blocker(self: &Rc<Self>, extension: ICoreWebView2BrowserExtension) {
+    fn set_up_blocker(self: &Rc<Self>, extension: ICoreWebView2BrowserExtension, filters: Filters) {
         self.new_blocker.replace(Some(NewBlocker {
             extension,
+            filters,
             added: Instant::now(),
             ready: false,
             test: None,
         }));
-        let waker = self.waker.clone();
-        thread::spawn(move || {
-            thread::sleep(BLOCKER_LIMIT);
-            waker.wake();
-        });
+        self.wake_after(BLOCKER_LIMIT);
 
         let environment = self.environment.borrow().clone();
         let (Some(environment), Some(window)) = (environment, self.any_window()) else {
@@ -1015,6 +1127,8 @@ impl Inner {
                 test.Close()
             });
         }
+        self.use_filters(&blocker.extension, &blocker.filters);
+        self.filters.tidy();
         self.blocker_loaded(Some(blocker.extension));
     }
 
@@ -1594,19 +1708,84 @@ fn hurry_blocker(environment: &ICoreWebView2Environment) -> Result<()> {
     Ok(())
 }
 
-/// The list also names the extensions that WebView2 itself is made with, such as its PDF viewer.
-fn find_blocker(
+fn profile(page: &OpenPage) -> Result<ICoreWebView2Profile7> {
+    unsafe { page.webview.cast::<ICoreWebView2_13>()?.Profile()?.cast() }
+}
+
+/// The copy of the ad blocker with this `id`, and the other copies. The list also names the extensions
+/// that WebView2 itself is made with, such as its PDF viewer.
+fn find_blockers(
     list: &ICoreWebView2BrowserExtensionList,
-) -> Result<Option<ICoreWebView2BrowserExtension>> {
+    id: Option<&str>,
+) -> Result<(
+    Option<ICoreWebView2BrowserExtension>,
+    Vec<ICoreWebView2BrowserExtension>,
+)> {
+    let (mut used, mut others) = (None, Vec::new());
     let mut count = 0;
     unsafe { list.Count(&mut count)? };
     for index in 0..count {
         let extension = unsafe { list.GetValueAtIndex(index)? };
-        if text(|value| unsafe { extension.Name(value) })? == BLOCKER_NAME {
-            return Ok(Some(extension));
+        if text(|value| unsafe { extension.Name(value) })? != BLOCKER_NAME {
+            continue;
+        }
+        if id == Some(text(|value| unsafe { extension.Id(value) })?.as_str()) {
+            used = Some(extension);
+        } else {
+            others.push(extension);
         }
     }
-    Ok(None)
+    Ok((used, others))
+}
+
+fn add_blocker(
+    profile: &ICoreWebView2Profile7,
+    filters: Filters,
+    done: impl FnOnce(Filters, Result<ICoreWebView2BrowserExtension>) + 'static,
+) {
+    let folder = HSTRING::from(filters.folder.as_path());
+    // Pages can wait for `done`, so it has to run even when the call fails right away.
+    let done = Rc::new(Cell::new(Some((done, filters))));
+    let after = done.clone();
+    let handler =
+        ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, extension| {
+            if let Some((done, filters)) = after.take() {
+                let missing = windows::core::Error::empty;
+                done(filters, result.and_then(|()| extension.ok_or_else(missing)));
+            }
+            Ok(())
+        }));
+    if let Err(error) = unsafe { profile.AddBrowserExtension(&folder, &handler) }
+        && let Some((done, filters)) = done.take()
+    {
+        done(filters, Err(error));
+    }
+}
+
+/// Removes copies of the ad blocker one by one, and then calls `done`.
+fn remove_blockers(
+    mut blockers: Vec<ICoreWebView2BrowserExtension>,
+    done: impl FnOnce() + 'static,
+) {
+    let Some(blocker) = blockers.pop() else {
+        return done();
+    };
+    let next: Box<dyn FnOnce()> = Box::new(move || remove_blockers(blockers, done));
+    let next = Rc::new(Cell::new(Some(next)));
+    let after = next.clone();
+    let handler = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |result| {
+        report("remove the old ad blocker", result);
+        if let Some(next) = after.take() {
+            next();
+        }
+        Ok(())
+    }));
+    if let Err(error) = unsafe { blocker.Remove(&handler) } {
+        log::error!("could not remove the old ad blocker: {error}");
+        if let Some(next) = next.take() {
+            next();
+        }
+    }
 }
 
 fn shortcut(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<Option<Shortcut>> {
