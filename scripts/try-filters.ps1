@@ -32,12 +32,12 @@ function Test-Log($Text) { [bool](Select-String -SimpleMatch $Text $script:log -
 function Measure-Reached($Name) { @(Select-String -SimpleMatch "GET /$Name" "$Output\server.txt").Count }
 # What gets through within two seconds from now.
 function Assert-Blocked($Blocked, $Open) {
-    $names = $Blocked, $Open, 'ad-blocked'
+    $names = $Blocked, $Open, 'host-shut'
     $before = $names | ForEach-Object { Measure-Reached $_ }
     Start-Sleep 2
     $after = $names | ForEach-Object { Measure-Reached $_ }
     $new = 0..2 | ForEach-Object { $after[$_] - $before[$_] }
-    "Got through: $Blocked $($new[0]), $Open $($new[1]), blocked ads $($new[2])" | Out-Host
+    "Got through: $Blocked $($new[0]), $Open $($new[1]), blocked requests to an ad host $($new[2])" | Out-Host
     if ($new[0] -or -not $new[1] -or -not $new[2]) { throw 'these are not the right filters' }
 }
 function Start-Browser($Log) {
@@ -140,7 +140,7 @@ try {
     Assert-Blocked 'old-mark' 'new-mark'
     Close-Browser $browser
 
-    $through = Measure-Reached 'ad-through'
+    $through = Measure-Reached 'host-open'
     if ($through) { throw "$through ads got through on the way" }
     'No ad got through at any time.'
 }

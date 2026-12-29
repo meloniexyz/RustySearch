@@ -1,7 +1,7 @@
 <!doctype html>
 <title>Filters</title>
 <!-- For try-filters.ps1. Asks for the same things again and again. What gets past the ad blocker shows in
-     the log of the server. -->
+     the log of the server. The ad host is one that gets no stand-in from the ad blocker. -->
 <script>
   let round = 0;
   async function ask() {
@@ -9,8 +9,8 @@
     const reach = (url, mode) => fetch(url, { mode, cache: "no-store" }).then(() => true, () => false);
     await reach(`/old-mark?${round}`);
     await reach(`/new-mark?${round}`);
-    const through = await reach(`https://googleads.g.doubleclick.net/pagead/id?${round}`, "no-cors");
-    await reach(`/${through ? "ad-through" : "ad-blocked"}?${round}`);
+    const through = await reach(`https://ib.adnxs.com/ut?${round}`, "no-cors");
+    await reach(`/${through ? "host-open" : "host-shut"}?${round}`);
     setTimeout(ask, 250);
   }
   ask();
