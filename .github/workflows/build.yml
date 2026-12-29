@@ -121,6 +121,37 @@ jobs:
           name: servo-program
           path: servo
 
+  filters:
+    name: Ad filters
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: webview2-program
+          path: program
+      - name: Move to newer ad filters, with a look into YouTube
+        shell: pwsh
+        run: ./scripts/try-filters.ps1 -Program program/rustysearch.exe -Output try/old -YouTube
+      - name: Update WebView2
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+          Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
+      - name: Move to newer ad filters on the newest WebView2
+        shell: pwsh
+        run: ./scripts/try-filters.ps1 -Program program/rustysearch.exe -Output try/new
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: filters-test
+          path: |
+            try/**/*.txt
+            try/**/*.png
+          if-no-files-found: ignore
+
   package:
     name: RustySearch for Windows
     needs: [windows, servo]
@@ -162,7 +193,7 @@ jobs:
 
   release:
     name: Release
-    needs: package
+    needs: [package, filters]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

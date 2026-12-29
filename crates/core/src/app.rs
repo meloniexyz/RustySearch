@@ -17,6 +17,7 @@ use crate::engine::{
     Engine, EngineKind, Event, NewPainter, PageRect, Painter, Parts, Shortcut, TabId, Waker,
 };
 use crate::favicons::Favicons;
+use crate::filters::FilterUpdater;
 use crate::history::History;
 use crate::launch::{self, Args};
 use crate::platform::MenuItem;
@@ -27,7 +28,7 @@ use crate::store::{
 use crate::tabs::Tabs;
 use crate::theme::{self, Palette};
 use crate::ui::{self, Action, Editing, View};
-use crate::update::{self, Installer, Status, Updater};
+use crate::update::{self, Installer, Status, Updater, Version};
 use crate::welcome::Welcome;
 use crate::zoom::{self, Zoom};
 use crate::{import, omnibox, platform};
@@ -272,6 +273,9 @@ struct Shared {
     /// Not set in a copy that was not installed.
     updater: Option<Updater>,
     update: Option<Status>,
+    filter_updater: Option<FilterUpdater>,
+    /// The version of the ad filters, once the engine has told it.
+    filters: Option<Version>,
     /// The update to install once this is closed, which takes a click on its button.
     install: Option<Installer>,
     update_check_at: Option<Instant>,
@@ -385,8 +389,12 @@ impl Browser {
         }
 
         let updater = Updater::new(&store, app.waker.clone());
-        let update_check_at = (updater.is_some() && settings.auto_update)
-            .then(|| Instant::now() + FIRST_UPDATE_CHECK);
+        let filter_updater = (app.kind == EngineKind::WebView2)
+            .then(|| FilterUpdater::new(&store, app.waker.clone()))
+            .flatten();
+        let can_update = updater.is_some() || filter_updater.is_some();
+        let update_check_at =
+            (can_update && settings.auto_update).then(|| Instant::now() + FIRST_UPDATE_CHECK);
         let mut shared = Shared {
             engine,
             new_painter,
@@ -398,6 +406,8 @@ impl Browser {
             settings,
             leaving: None,
             update: None,
+            filter_updater,
+            filters: None,
             install: None,
             update_check_at,
             memory_check_at: Instant::now(),
@@ -498,6 +508,10 @@ impl Browser {
             });
             match event {
                 Event::CookiesExported(cookies) => self.shared.finish_leaving(cookies),
+                Event::Filters(version) => {
+                    self.shared.filters = Some(version);
+                    self.redraw();
+                }
                 Event::Icon { url, png } => {
                     // The list of open tabs is on disk as well. Closing RustySearch deletes the icons
                     // that nothing needs any more.
@@ -537,6 +551,10 @@ impl Browser {
         if update != self.shared.update {
             self.shared.update = update;
             self.redraw();
+        }
+        let filters = self.shared.filter_updater.as_ref();
+        if filters.is_some_and(FilterUpdater::take_done) {
+            self.shared.engine.update_filters();
         }
     }
 
@@ -788,9 +806,7 @@ impl Browser {
         }
         if shared.update_check_at.is_some_and(|time| time <= now) {
             shared.update_check_at = now.checked_add(UPDATE_CHECK);
-            if let Some(updater) = &shared.updater {
-                updater.check();
-            }
+            shared.check_for_updates();
         }
     }
 
@@ -860,8 +876,7 @@ impl Shared {
             self.engine.set_reduce_motion(settings.low_end);
         }
         if settings.auto_update != self.settings.auto_update {
-            self.update_check_at =
-                (self.updater.is_some() && settings.auto_update).then(Instant::now);
+            self.update_check_at = (self.can_update() && settings.auto_update).then(Instant::now);
         }
         if settings.app_icon != self.settings.app_icon {
             set_shortcut_icon(settings.app_icon);
@@ -869,6 +884,22 @@ impl Shared {
         let before = std::mem::replace(&mut self.settings, settings);
         self.store.save_settings(&self.settings);
         self.asks.push(Ask::Restyle(Box::new(before)));
+    }
+
+    fn can_update(&self) -> bool {
+        self.updater.is_some() || self.filter_updater.is_some()
+    }
+
+    fn check_for_updates(&self) {
+        if let Some(updater) = &self.updater {
+            updater.check();
+        }
+        // Nobody needs newer filters while ads are let through.
+        if let Some(filters) = &self.filter_updater
+            && self.settings.block_ads
+        {
+            filters.check();
+        }
     }
 
     fn check_default_browser(&mut self) {
@@ -1213,6 +1244,7 @@ impl BrowserWindow {
             notice: self.notice.as_deref(),
             default_warning: shared.warns_about_default(),
             update: shared.update.as_ref(),
+            filters: shared.filters.filter(|_| shared.settings.block_ads),
             memory: self.memory,
         };
         let shows_page = view.shows_page() && self.editing.welcome.is_none();
@@ -1427,11 +1459,7 @@ impl BrowserWindow {
             Action::Minimize => self.window.set_minimized(true),
             Action::ToggleMaximize => self.window.set_maximized(!self.window.is_maximized()),
             Action::CloseWindow => shared.asks.push(Ask::Close(self.id())),
-            Action::CheckForUpdates => {
-                if let Some(updater) = &shared.updater {
-                    updater.check();
-                }
-            }
+            Action::CheckForUpdates => shared.check_for_updates(),
             Action::ClearHistory => {
                 shared.history = History::default();
                 shared.store.save_history(&shared.history);
@@ -1876,8 +1904,9 @@ impl BrowserWindow {
                 });
             }
             Event::Failed(message) => self.notice = Some(message),
-            // The last two are for the whole browser.
-            Event::Repaint | Event::Icon { .. } | Event::CookiesExported(_) => {}
+            // These are for the whole browser.
+            Event::Repaint | Event::Icon { .. } | Event::CookiesExported(_) | Event::Filters(_) => {
+            }
         }
     }
 

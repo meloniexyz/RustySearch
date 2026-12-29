@@ -1,0 +1,17 @@
+<!doctype html>
+<title>Filters</title>
+<!-- For try-filters.ps1. Asks for the same things again and again. What gets past the ad blocker shows in
+     the log of the server. -->
+<script>
+  let round = 0;
+  async function ask() {
+    round++;
+    const reach = (url, mode) => fetch(url, { mode, cache: "no-store" }).then(() => true, () => false);
+    await reach(`/old-mark?${round}`);
+    await reach(`/new-mark?${round}`);
+    const through = await reach(`https://googleads.g.doubleclick.net/pagead/id?${round}`, "no-cors");
+    await reach(`/${through ? "ad-through" : "ad-blocked"}?${round}`);
+    setTimeout(ask, 250);
+  }
+  ask();
+</script>

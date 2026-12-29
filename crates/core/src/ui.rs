@@ -13,6 +13,7 @@ use egui::{
 use crate::app_icon::AppIcon;
 use crate::engine::{EngineKind, TabId};
 use crate::favicons::Favicons;
+use crate::filters;
 use crate::history::{self, Completion, History, Suggestion};
 use crate::icons::Icon;
 use crate::omnibox;
@@ -122,6 +123,8 @@ pub struct View<'a> {
     pub default_warning: bool,
     /// Not set in a copy that cannot update itself.
     pub update: Option<&'a Status>,
+    /// The version of the ad filters. Not set while they are not in use.
+    pub filters: Option<Version>,
     pub memory: Option<u64>,
 }
 
@@ -1762,7 +1765,11 @@ fn updates(
             }
         }
     });
-    let note = "Downloads new versions while RustySearch is open, and installs them the next time you open it.";
+    if let Some(date) = view.filters.and_then(filters::date) {
+        let note = format!("From {date}. New ones are used as soon as they are here.");
+        setting(ui, palette, "Ad filters", &note, |_| {});
+    }
+    let note = "Downloads new versions and ad filters while RustySearch is open. A new version is installed the next time you open it.";
     setting(ui, palette, "Update automatically", note, |ui| {
         tick_box(ui, palette, &mut changed.auto_update, "");
     });
@@ -1942,6 +1949,7 @@ mod tests {
                 notice: None,
                 default_warning: self.default_warning,
                 update: None,
+                filters: None,
                 memory: None,
             };
             let mut actions = Vec::new();

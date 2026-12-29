@@ -8,6 +8,8 @@ mod stand_in;
 #[cfg(windows)]
 mod webview2;
 
+#[cfg(windows)]
+use rustysearch_core::FilterStore;
 use rustysearch_core::{EngineKind, Parts};
 
 fn main() {
@@ -21,6 +23,7 @@ fn main() {
                 &window,
                 waker,
                 store.path("webview2"),
+                FilterStore::new(store),
             )?);
             #[cfg(not(windows))]
             let engine = {

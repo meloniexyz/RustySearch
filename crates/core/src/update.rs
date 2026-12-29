@@ -21,14 +21,14 @@ const LATEST: &str = "https://api.github.com/repos/meloniexyz/RustySearch/releas
 const INSTALLER: &str = "RustySearchSetup.exe";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Version(u32, u32, u32);
+pub struct Version(pub(crate) u32, pub(crate) u32, pub(crate) u32);
 
 impl Version {
     pub fn current() -> Self {
         Self::parse(env!("CARGO_PKG_VERSION")).expect("Cargo checks the version")
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split('.').map(|part| part.parse().ok());
         let version = Self(parts.next()??, parts.next()??, parts.next()??);
         parts.next().is_none().then_some(version)
@@ -118,7 +118,7 @@ fn folder(store: &Store) -> PathBuf {
     store.path("update")
 }
 
-fn installed() -> bool {
+pub(crate) fn installed() -> bool {
     launch::program(EngineKind::WebView2)
         .is_some_and(|program| program.with_file_name("unins000.exe").is_file())
 }
@@ -164,16 +164,25 @@ impl Installer {
 }
 
 #[derive(Deserialize)]
-struct Release {
+pub(crate) struct Release {
     tag_name: String,
-    assets: Vec<Asset>,
+    pub assets: Vec<Asset>,
 }
 
 #[derive(Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
+pub(crate) struct Asset {
+    pub name: String,
+    pub browser_download_url: String,
     digest: Option<String>,
+}
+
+impl Asset {
+    pub fn sha256(&self) -> io::Result<&str> {
+        let digest = self.digest.as_deref();
+        digest
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .ok_or_else(|| io::Error::other(format!("{} has no digest", self.name)))
+    }
 }
 
 /// What to download from a release: its version, address and SHA-256.
@@ -189,12 +198,7 @@ fn newer(release: Release, current: Version) -> io::Result<Option<(Version, Stri
         .into_iter()
         .find(|asset| asset.name == INSTALLER)
         .ok_or_else(|| io::Error::other(format!("version {version} has no installer")))?;
-    let digest = asset
-        .digest
-        .as_deref()
-        .and_then(|digest| digest.strip_prefix("sha256:"))
-        .ok_or_else(|| io::Error::other(format!("version {version} has no digest")))?
-        .to_owned();
+    let digest = asset.sha256()?.to_owned();
     Ok(Some((version, asset.browser_download_url, digest)))
 }
 
@@ -231,20 +235,20 @@ fn download(folder: &Path, started: &dyn Fn(Version)) -> io::Result<Option<Insta
 }
 
 /// Works out the SHA-256 of a file while it is written.
-struct Hashed {
+pub(crate) struct Hashed {
     file: File,
     hash: Sha256,
 }
 
 impl Hashed {
-    fn new(file: File) -> Self {
+    pub fn new(file: File) -> Self {
         Self {
             file,
             hash: Sha256::new(),
         }
     }
 
-    fn finish(self) -> io::Result<String> {
+    pub fn finish(self) -> io::Result<String> {
         self.file.sync_all()?;
         let digest = self.hash.finalize();
         Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
