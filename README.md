@@ -44,8 +44,6 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - The page in front gives memory back once you have not used its window for 3 minutes, or for one minute
   while you use another program. It goes on meanwhile. This leaves out a page that plays sound or fills
   the screen. 5 minutes after you minimise the window, the page stands still too
-- A YouTube video whose tab you cannot see goes on in the smallest quality, as only its sound matters, and
-  is back to yours when you return
 - A memory limit, 2 GB unless you change it: above it, the background tabs you left first go to sleep early
 - Low-end mode for weaker PCs, in Settings: background tabs sleep after 2 minutes, and tabs and pages
   leave out animations
@@ -118,7 +116,7 @@ window minimised. The same workflow runs it.
 really on the screen. Differences of a few hundredths of a second only show with 15 openings or more.
 
 `scripts/measure-sound.ps1` shows what a YouTube tab costs in view and while it is hidden. It needs a normal PC
-too. `scripts/try-hidden-video.mjs` checks the change of quality with a stand-in for YouTube's player.
+too.
 
 `scripts/try-ads.ps1` visits real sites and YouTube videos with ad blocking on and off, and counts the ads that
 get through. Run it on a normal PC, because YouTube asks GitHub's machines to sign in.

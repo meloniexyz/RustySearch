@@ -74,13 +74,8 @@ const BLOCKER_LIMIT: Duration = Duration::from_secs(20);
 /// above cannot tell the two apart, and setting up takes seconds.
 const BLOCKER_OVERLAP: Duration = Duration::from_secs(60);
 
-/// Lets the graphics card decode YouTube's videos, keeps hidden ones small, and tells how links are
-/// clicked.
-const SCRIPTS: &str = concat!(
-    include_str!("youtube.js"),
-    include_str!("hidden-video.js"),
-    include_str!("links.js")
-);
+/// Lets the graphics card decode YouTube's videos, and tells how links are clicked.
+const SCRIPTS: &str = concat!(include_str!("youtube.js"), include_str!("links.js"));
 
 /// What `links.js` sends, and for how long that holds for the next new tab.
 const BACKGROUND_CLICK: &str = "rustysearch:background";
