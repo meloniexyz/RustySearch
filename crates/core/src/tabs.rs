@@ -14,6 +14,8 @@ pub struct Tab {
     pub back: bool,
     pub forward: bool,
     pub audio: bool,
+    /// Whether the page has played sound at all. It may only be between two songs.
+    pub sounded: bool,
     pub muted: bool,
     /// Whether only the article of the page is shown.
     pub reading: bool,
@@ -61,8 +63,8 @@ pub struct Tabs {
 
 /// How long a tab stays in the background before its page stands still.
 const PAUSE: Duration = Duration::from_secs(15);
-/// The same for a page that still loads, and for the one that opened the tab in front: a sign-in window
-/// answers to that.
+/// The same for a page that still loads, for one that played sound, which can have silent parts, and for
+/// the one that opened the tab in front: a sign-in window answers to that.
 const PATIENT_PAUSE: Duration = Duration::from_secs(60);
 /// The same for the active tab of a minimised window, which may be busy with something for its user.
 const MINIMIZED_PAUSE: Duration = Duration::from_secs(5 * 60);
@@ -174,6 +176,7 @@ impl Tabs {
                 back: false,
                 forward: false,
                 audio: false,
+                sounded: false,
                 muted: false,
                 reading: false,
                 pinned: false,
@@ -375,7 +378,7 @@ impl Tabs {
             .map(|tab| {
                 let after = if tab.id == active.id {
                     MINIMIZED_PAUSE
-                } else if tab.loading || active.opener == Some(tab.id) {
+                } else if tab.loading || tab.sounded || active.opener == Some(tab.id) {
                     PATIENT_PAUSE
                 } else {
                     PAUSE
@@ -634,6 +637,9 @@ mod tests {
         assert!(tabs.restless(start + PAUSE).is_empty(), "it loads");
         assert_eq!(tabs.restless(start + PATIENT_PAUSE), [first]);
         tabs.list[0].loading = false;
+        tabs.list[0].sounded = true;
+        assert!(tabs.restless(start + PAUSE).is_empty(), "it played sound");
+        tabs.list[0].sounded = false;
         tabs.open_from(first, "sign-in".into(), true);
         let start = Instant::now();
         assert!(tabs.restless(start + PAUSE).is_empty(), "it waits for one");

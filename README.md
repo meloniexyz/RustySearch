@@ -41,9 +41,9 @@ the copy that RustySearch reads about once a day, so its very latest bookmarks c
 - Background tabs stand still after 15 seconds, which leaves the processor and most of the memory to other
   programs, and go on as they were when you open them. After 15 minutes they go to sleep, which frees
   their memory for good. Tabs that play sound or download something stay awake
-- The page in front gives memory back once you have not used its window for 3 minutes, unless something
-  plays sound or fills the screen, and it goes on meanwhile. 5 minutes after you minimise the window, it
-  stands still too
+- The page in front gives memory back once you have not used its window for 3 minutes, or for one minute
+  while you use another program. It goes on meanwhile. This leaves out a page that plays sound or fills
+  the screen. 5 minutes after you minimise the window, the page stands still too
 - A memory limit, 2 GB unless you change it: above it, the background tabs you left first go to sleep early
 - Low-end mode for weaker PCs, in Settings: background tabs sleep after 2 minutes, and tabs and pages
   leave out animations
@@ -114,6 +114,9 @@ window minimised. The same workflow runs it.
 
 `scripts/measure-opening.ps1` looks closer at the opening alone: how long it takes until the first page is
 really on the screen. Differences of a few hundredths of a second only show with 15 openings or more.
+
+`scripts/measure-sound.ps1` shows what a YouTube tab costs in view and while it is hidden. It needs a normal PC
+too.
 
 `scripts/try-ads.ps1` visits real sites and YouTube videos with ad blocking on and off, and counts the ads that
 get through. Run it on a normal PC, because YouTube asks GitHub's machines to sign in.
