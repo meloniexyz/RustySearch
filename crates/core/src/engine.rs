@@ -208,6 +208,9 @@ pub trait Engine {
     fn close(&mut self, tab: TabId);
     /// Makes a hidden page stand still, so that it takes no processor time. Showing it ends that.
     fn pause(&mut self, _tab: TabId) {}
+    /// Gives back the memory that a shown page can do without while nobody uses it. The page goes on.
+    /// Showing another page ends that too.
+    fn set_resting(&mut self, _tab: TabId, _resting: bool) {}
     fn navigate(&mut self, tab: TabId, url: &str);
     fn back(&mut self, tab: TabId);
     fn forward(&mut self, tab: TabId);

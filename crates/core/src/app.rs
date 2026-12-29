@@ -43,6 +43,13 @@ const MEMORY_REFRESH: Duration = Duration::from_secs(2);
 const MEMORY_CHECK: Duration = Duration::from_secs(30);
 /// How long to wait for the memory of a tab that was put to sleep before looking again.
 const MEMORY_FREED: Duration = Duration::from_secs(2);
+/// A page gives memory back once its window was not used for this long.
+const REST: Duration = Duration::from_secs(3 * 60);
+/// How often to look whether a window is still in use.
+const USE_CHECK: Duration = Duration::from_secs(30);
+/// The same for a window in front whose page rests, as nothing else tells when it is used again.
+const REST_CHECK: Duration = Duration::from_secs(1);
+const USE_ROUNDING: Duration = Duration::from_millis(200);
 /// The memory limit leaves a tab alone for this long, as people often go right back.
 const MEMORY_GRACE: Duration = Duration::from_secs(60);
 /// When to look for updates: soon, but not while the first pages load, and then now and again.
@@ -318,6 +325,11 @@ struct BrowserWindow {
     focus_return: bool,
     page_rect: PageRect,
     shown: Option<TabId>,
+    /// When somebody last used this window, as far as we know.
+    used_at: Instant,
+    use_check_at: Instant,
+    /// Whether the shown page gave memory back.
+    resting: bool,
 
     drawn_at: Instant,
     /// How long that took.
@@ -941,6 +953,9 @@ impl BrowserWindow {
             focus_return: false,
             page_rect: PageRect::default(),
             shown: None,
+            used_at: Instant::now(),
+            use_check_at: Instant::now(),
+            resting: false,
             drawn_at: Instant::now(),
             drawing: Duration::ZERO,
             screen_frame: FRAME,
@@ -1070,9 +1085,11 @@ impl BrowserWindow {
                 let minimized = size.width == 0 || size.height == 0;
                 if minimized != self.minimized {
                     self.minimized = minimized;
+                    self.tabs.set_minimized(minimized);
                     self.show_active_page(shared);
                 }
             }
+            WindowEvent::Focused(true) => self.used(shared, Instant::now()),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => self.cursor = *position,
             WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
@@ -1731,6 +1748,9 @@ impl BrowserWindow {
             }
         }
         if page != self.shown {
+            // The engine gives a page that it shows all the memory it wants.
+            self.resting = false;
+            self.used_at = Instant::now();
             self.shown = page;
             shared.engine.show(window, page);
             // Keys like Space and Ctrl+F are meant for the new page from now on.
@@ -1847,11 +1867,14 @@ impl BrowserWindow {
                 }
             }
             Event::Shortcut { shortcut, .. } => self.run_shortcut(shared, shortcut),
-            Event::PageFocused(_) => self.egui_state.egui_ctx().memory_mut(|memory| {
-                if let Some(id) = memory.focused() {
-                    memory.surrender_focus(id);
-                }
-            }),
+            Event::PageFocused(_) => {
+                self.used(shared, Instant::now());
+                self.egui_state.egui_ctx().memory_mut(|memory| {
+                    if let Some(id) = memory.focused() {
+                        memory.surrender_focus(id);
+                    }
+                });
+            }
             Event::Failed(message) => self.notice = Some(message),
             // The last two are for the whole browser.
             Event::Repaint | Event::Icon { .. } | Event::CookiesExported(_) => {}
@@ -1887,13 +1910,63 @@ impl BrowserWindow {
                 self.put_to_sleep(shared, id);
             }
         }
-        if let Some(pause_after) = shared.settings.pause_delay() {
-            for id in self.tabs.restless(now, pause_after) {
+        if self
+            .next_use_check(&shared.settings)
+            .is_some_and(|time| time <= now)
+        {
+            self.check_use(shared, now);
+        }
+        if shared.settings.pauses_tabs() {
+            for id in self.tabs.restless(now) {
                 shared.engine.pause(id);
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.paused = true;
                 }
             }
+        }
+    }
+
+    /// `None` while there is no page that could rest.
+    fn next_use_check(&self, settings: &Settings) -> Option<Instant> {
+        let wanted = self.resting || settings.pauses_tabs();
+        (self.shown.is_some() && wanted).then_some(self.use_check_at)
+    }
+
+    /// Lets the shown page give memory back when nobody has used its window for a while.
+    fn check_use(&mut self, shared: &mut Shared, now: Instant) {
+        let unused = platform::unused_for(&self.window);
+        let front = unused.is_some();
+        self.use_check_at = now + USE_CHECK;
+        if let Some(used) = unused.and_then(|unused| now.checked_sub(unused))
+            // Two answers about the same key press differ by some milliseconds.
+            && used > self.used_at + USE_ROUNDING
+        {
+            self.used(shared, used);
+        }
+        // Someone may watch or listen without touching anything.
+        let busy = self.page_fullscreen
+            || self.tabs.iter().any(|tab| {
+                tab.audio || tab.downloading || Some(tab.id) == self.shown && tab.loading
+            });
+        if let Some(tab) = self.shown
+            && !self.resting
+            && !busy
+            && now.duration_since(self.used_at) >= REST
+        {
+            self.resting = true;
+            shared.engine.set_resting(tab, true);
+        }
+        if self.resting && front {
+            self.use_check_at = now + REST_CHECK;
+        }
+    }
+
+    fn used(&mut self, shared: &mut Shared, at: Instant) {
+        self.used_at = at;
+        if let Some(tab) = self.shown
+            && std::mem::take(&mut self.resting)
+        {
+            shared.engine.set_resting(tab, false);
         }
     }
 
@@ -1907,12 +1980,14 @@ impl BrowserWindow {
     fn next_timer(&self, settings: &Settings, now: Instant) -> Option<Instant> {
         [
             self.repaint_at,
+            self.next_use_check(settings),
             settings
                 .sleep_delay()
                 .and_then(|after| self.tabs.next_sleep(after)),
             settings
-                .pause_delay()
-                .and_then(|after| self.tabs.next_pause(after)),
+                .pauses_tabs()
+                .then(|| self.tabs.next_pause())
+                .flatten(),
             // A little after the refresh is due, so that a pending redraw is not asked for twice.
             self.settings_open
                 .then(|| self.memory_at.max(now + Duration::from_millis(100))),

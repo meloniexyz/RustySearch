@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - scripts/measure-speed.ps1
+      - scripts/measure-memory.ps1
       - .github/workflows/speed.yml
 
 permissions:
@@ -16,7 +17,7 @@ jobs:
   speed:
     name: Speed and memory, round ${{ matrix.round }}
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -65,3 +66,13 @@ jobs:
           Get-Content try/opening/opening.md | Add-Content $env:GITHUB_STEP_SUMMARY
           '' | Add-Content $env:GITHUB_STEP_SUMMARY
           Get-Content try/speed.md | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Measure the memory more closely
+        shell: pwsh
+        run: |
+          $variants = [ordered]@{
+            'Newest release' = @{ Program = "$env:LOCALAPPDATA\Programs\RustySearch\rustysearch.exe" }
+            'This version' = @{ Program = 'target/release/rustysearch.exe' }
+          }
+          ./scripts/measure-memory.ps1 -Variants $variants -Output try/memory
+          '' | Add-Content $env:GITHUB_STEP_SUMMARY
+          Get-Content try/memory/memory.md | Add-Content $env:GITHUB_STEP_SUMMARY
